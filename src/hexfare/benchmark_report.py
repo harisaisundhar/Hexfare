@@ -25,7 +25,9 @@ def export(source, output):
     for path in sorted(source.iterdir()):
         if path.name.endswith(".result.json"):
             (output / (path.name + ".gz")).write_bytes(gzip.compress(path.read_bytes(), mtime=0))
-        elif path.name == "report.json" or path.suffix in {".prom", ".log", ".ready"}:
+        elif path.name == "report.json" or (
+            path.suffix in {".prom", ".log", ".ready"} and path.stat().st_size
+        ):
             shutil.copyfile(path, output / path.name)
     figure, axes = plt.subplots(1, 2, figsize=(10, 4), constrained_layout=True)
     for valid, passed, color, label in (
@@ -54,6 +56,8 @@ def export(source, output):
         )
     axes[0].axhline(50, color="#333333", linestyle="--", label="50 ms target")
     axes[1].axhline(0.99, color="#333333", linestyle="--", label="99% target")
+    axes[1].set_ylim(0, 1.02)
+    axes[1].set_yticks([0, 0.25, 0.5, 0.75, 1])
     for axis in axes:
         if bracket:
             axis.axvspan(

@@ -1,6 +1,6 @@
 # Phase 2 implementation and measurement ledger
 
-## Active capacity closure
+## Completed capacity closure
 
 The subsequent instruction requires finishing the stronger capacity gate. The earlier functional
 closeout below is historical evidence, not completion of this remaining gate. Acceptance now
@@ -15,7 +15,8 @@ only after rounded-cost ties are impossible; road-cost and batch paths retain fu
 The wire schema is cached while strict field/type validation remains. Sends use an asynchronous
 timeout scope when the write buffer can block; whole-frame sends safely below the high-water
 mark avoid allocating a timeout timer for each GPS tick. The actor yields after 64 transitions
-to let network writers drain while preserving FIFO mutation order. Oracle tests compare nearest selection against the complete exact-distance query,
+to let network writers drain while preserving FIFO mutation order. Oracle tests compare nearest
+selection against the complete exact-distance query,
 including eligibility, movement, removal, zero radius and coarse rounding ties.
 
 Tail measurements also expose GC and redundant transport heartbeat overhead. Dedicated benchmark
@@ -36,9 +37,53 @@ fingerprints are checked. Results retain all intended requests, p99.9, and cumul
 ingress/GPS/offer-write/GC telemetry with peak RSS where supported. Bounded rider scheduling spin
 is optional and declared in receipts. A bracket is never inferred from generator failure.
 
-Final measurements and verification are pending below; this section will be closed only on the
-required evidence. The original distributed-shard scope remains explicitly deferred by the
-single-authority design decision.
+The measured gate is an **empirical service-target capacity bracket**: valid generators, at least
+99% committed, at least 99% of all intended requests terminal within 50 ms, terminal p99 at most
+50 ms, and acknowledgement of all intended GPS ticks. This is distinct from a CPU saturation
+ceiling or a statistically validated production SLA.
+
+The exploratory 30-second sweep passed 5/s (p99 5.92 ms) and 10/s (31.29 ms), then failed 25/s
+(58.89 ms), with valid generators throughout. The subsequently fixed-source endpoint design ran
+two independent 30-second replications at each of 5/s and 25/s. Both 5/s generators were valid:
+one arm missed at 57.02 ms and the other passed at 5.49 ms. At 25/s, one generator was invalid
+and the valid arm failed at 116.97 ms. Every arm, including the miss and invalid generator, is
+retained in `results/phase2/capacity`.
+
+Recomputation from all valid fixed-source endpoint receipts gives the pooled **5–25 requests/s**
+bracket. At 5/s, 300/300 requests commit, 298/300 finish within 50 ms and pooled p99 is 25.97 ms.
+At 25/s, 750/750 commit, the on-time fraction is 98.13% and p99 is 116.97 ms. All 900,000 GPS
+ticks in these valid cohorts are acknowledged. Quantiles are recomputed from observations, not
+averaged. Pooling does not conceal the individual 5/s miss: its presence and the excluded invalid
+25/s arm are explicit fields in `pooled.json`. The second replication independently contains
+a valid passing 5/s arm and a valid failing 25/s arm.
+
+The 60-second control was generator-invalid and provides no sustained-capacity conclusion. The
+host is a shared 10-core MacBookPro18,3 with 16 GiB RAM; a post-control snapshot showed substantial
+memory compression. That is resource context, not proof that every outlier came from one cause.
+The current evidence supports short-window SLO crossings with per-run variability. Neither
+500 matches/s, a long-duration SLA, nor a universal capacity number is claimed.
+
+The dense-selection diagnostic verifies the same answers over 100 query points in alternating
+repetitions. Mean selection time is 9.79 ms for full-radius selection and 0.40 ms for bounded
+nearest selection. This is a component diagnostic, not a socket-throughput result. The original
+server profile also records repeated type-hint resolution; its setup-only profiled attempt is
+explicitly excluded from capacity results.
+
+Phase 2 is complete for the selected single-authority laboratory: road/data evaluation, bounded
+multi-process measurements with valid two-sided brackets, all three experiment reports/charts,
+five strictly replayed experiment runs, road replay, and the live registration/GPS/commit/observer
+test. Thirty-nine tests pass; the live-feed/backpressure additions also pass the focused nine-test suite.
+Lint, formatting, JavaScript syntax and package builds pass. Source implementation checkpoint:
+`465c0ae`. The distributed-shard proposal remains future scope.
+
+Reproduce a new measurement with the README command, export it with `hexfare bench-report`, and
+recompute endpoint pooling using `scripts/analyze_capacity.py` on its raw measurement directories.
+That script rejects differing configurations/sources and verifies per-arm metrics against the
+raw worker evidence before pooling. Archived worker receipts are losslessly compressed JSON and
+have checksummed manifests. The reference inputs and prior road-calibration receipts remain in
+`results/phase2`; current experiment reports and measurement evidence are in its `capacity` folder.
+
+## Earlier checkpoint evidence
 
 29 November 2026. Continues the single-authority architecture in the lab and routing plans.
 Distributed sharding, peer handoff and durable recovery remain a separate release; the original
@@ -99,8 +144,6 @@ hardware or calibrated economic evidence. Spike reports include idle supply, con
 ETA, preceding-minute completions and potential demand not yet committed. Every index reports
 recall and precision 1.0 for the sampled queries; query/update costs remain in the receipts.
 
-The single-authority Phase 2 implementation and exploratory measurement pass is complete.
-The original stronger exit of a bracketed capacity knee is **not met**; it remains an explicit
-performance follow-up, as do distributed shards. This closeout does not reclassify either as
-implemented or claim production readiness. The user's acceptance of poor scores allows recording
-negative measurements without treating a performance target as a functional implementation gate.
+At this earlier checkpoint, the functional implementation existed but the bracketed capacity
+gate was not met. The completed capacity closure above supplies the missing valid passing/failing
+evidence. Distributed shards and production readiness remain outside the laboratory's claims.

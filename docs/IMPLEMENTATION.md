@@ -60,9 +60,10 @@ research or capacity measurements. Release verification is recorded in the
    restriction support, time-varying traffic, calibrated driver behaviour and supply initialization.
 3. Powered multi-window held-out experiments and calibrated price response. The implemented surge
    model is an explicit sensitivity experiment, not a finding about real rider economics.
-4. Repeated isolated capacity measurements and a bracketed knee. The Phase 2 eight-process
-   10K-socket experiment has a valid generator and fails service targets at the first tested rate;
-   see [measurement closeout](plans/phase-2-measurements.md). No capacity headline follows.
+4. Longer isolated capacity measurements and statistical tail validation. Phase 2 now includes
+   eight-process 10K-driver valid SLO brackets, fixed endpoint replications, raw receipts and a
+   recomputable pooled analysis. Short-window results vary and the longer control was generator
+   invalid; see [measurement closeout](plans/phase-2-measurements.md).
 5. Incremental observer snapshots and larger map rendering budgets after measurement.
 6. Static driver-ID owners and request coordination; then durable recovery in a separate release.
 

@@ -124,9 +124,11 @@ def test_cached_wire_schema_preserves_strict_validation():
 
 def test_live_single_authority_registration_ping_and_commit():
     import asyncio
+    import json
     import time
 
     pytest.importorskip("websockets")
+    from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve
 
     from hexfare.core.events import Register, Ride
@@ -136,6 +138,7 @@ def test_live_single_authority_registration_ping_and_commit():
     async def exercise():
         host = Host()
         host.spawn(host.consume())
+        host.spawn(host.feed())
         try:
             async with serve(host.handler, "127.0.0.1", 0, compression=None) as server:
                 url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
@@ -156,6 +159,15 @@ def test_live_single_authority_registration_ping_and_commit():
                     )
                     assert host.gps_ingest.count == 1
                     assert host.ride_to_offer.count == 1
+                    async with connect(url, compression=None, proxy=None) as observer:
+                        hello = json.loads(await observer.recv())
+                        await observer.send(
+                            json.dumps({"type": "Subscribe", "run_id": hello["run_id"]})
+                        )
+                        snapshot = json.loads(await asyncio.wait_for(observer.recv(), 2))
+                        assert snapshot["type"] == "Snapshot"
+                        assert snapshot["run_id"] == rider.run_id
+                        assert snapshot["data"]["drivers"][0]["driver_id"] == "d"
                 finally:
                     await driver.close()
                     await rider.close()
@@ -198,3 +210,46 @@ def test_managed_freeze_is_scoped_and_receipted(tmp_path):
     assert report["runs"][0]["freeze_receipt"]["frozen_objects"] > 0
     assert report["runs"][0]["server_environment"]["transport_ping_interval"] is None
     assert report["runs"][0]["driver_send_to_ack_us"]["count"] == 4
+
+
+def test_send_keeps_deadline_for_paused_transport_below_high_water(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from hexfare.core.events import Ping
+    from hexfare.load import Client
+
+    class Socket:
+        state = SimpleNamespace(name="OPEN")
+        paused = False
+        transport = SimpleNamespace(
+            get_write_buffer_limits=lambda: (8192, 32768),
+            get_write_buffer_size=lambda: 16000,
+            is_closing=lambda: False,
+        )
+
+        async def send(self, payload):
+            if self.paused:
+                await asyncio.sleep(10)
+
+    timeout = asyncio.timeout
+    deadlines = []
+
+    def short_timeout(seconds):
+        deadlines.append(seconds)
+        return timeout(0.01)
+
+    monkeypatch.setattr(asyncio, "timeout", short_timeout)
+
+    async def exercise():
+        client = Client.__new__(Client)
+        client.socket, client.run_id = Socket(), "test"
+        event = Ping("d", 1, 0, 40.75, -73.98)
+        await client.send(event)
+        assert not deadlines
+        client.socket.paused = True
+        with pytest.raises(TimeoutError):
+            await client.send(event)
+        assert deadlines == [2]
+
+    asyncio.run(exercise())

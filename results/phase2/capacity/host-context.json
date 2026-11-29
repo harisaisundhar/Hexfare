@@ -1,0 +1,1 @@
+{"context":"Snapshot after invalid 60-second control; not a time series during measurement.","cpu_idle_percent_snapshot":80.55,"hardware_model":"MacBookPro18,3","logical_cpus":10,"observed_compressor_memory_gib_approx":5,"physical_memory_bytes":17179869184,"source":"local top, vm_stat and sysctl; unrelated application details omitted"}

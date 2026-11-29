@@ -1,0 +1,74 @@
+# TYPE hexfare_events_processed_total counter
+hexfare_events_processed_total 515648
+# TYPE hexfare_slow_consumer_disconnects_total counter
+hexfare_slow_consumer_disconnects_total 0
+# TYPE hexfare_connections gauge
+hexfare_connections 4180
+# TYPE hexfare_ingress_depth gauge
+hexfare_ingress_depth 4096
+# TYPE hexfare_drivers gauge
+hexfare_drivers 10000
+# TYPE hexfare_requests_retained gauge
+hexfare_requests_retained 300
+# TYPE hexfare_peak_rss_bytes gauge
+hexfare_peak_rss_bytes 260734976
+# TYPE hexfare_ingress_wait_seconds histogram
+hexfare_ingress_wait_seconds_bucket{le="0.0001"} 361916
+hexfare_ingress_wait_seconds_bucket{le="0.0005"} 492030
+hexfare_ingress_wait_seconds_bucket{le="0.001"} 499133
+hexfare_ingress_wait_seconds_bucket{le="0.005"} 505378
+hexfare_ingress_wait_seconds_bucket{le="0.01"} 507634
+hexfare_ingress_wait_seconds_bucket{le="0.05"} 512638
+hexfare_ingress_wait_seconds_bucket{le="0.1"} 515579
+hexfare_ingress_wait_seconds_bucket{le="1"} 515648
+hexfare_ingress_wait_seconds_bucket{le="+Inf"} 515648
+hexfare_ingress_wait_seconds_count 515648
+hexfare_ingress_wait_seconds_sum 448.643807443
+# TYPE hexfare_transition_seconds histogram
+hexfare_transition_seconds_bucket{le="0.0001"} 515269
+hexfare_transition_seconds_bucket{le="0.0005"} 515332
+hexfare_transition_seconds_bucket{le="0.001"} 515621
+hexfare_transition_seconds_bucket{le="0.005"} 515648
+hexfare_transition_seconds_bucket{le="0.01"} 515648
+hexfare_transition_seconds_bucket{le="0.05"} 515648
+hexfare_transition_seconds_bucket{le="0.1"} 515648
+hexfare_transition_seconds_bucket{le="1"} 515648
+hexfare_transition_seconds_bucket{le="+Inf"} 515648
+hexfare_transition_seconds_count 515648
+hexfare_transition_seconds_sum 4.772210366
+# TYPE hexfare_gps_ingest_seconds histogram
+hexfare_gps_ingest_seconds_bucket{le="0.0001"} 314960
+hexfare_gps_ingest_seconds_bucket{le="0.0005"} 480219
+hexfare_gps_ingest_seconds_bucket{le="0.001"} 487677
+hexfare_gps_ingest_seconds_bucket{le="0.005"} 493919
+hexfare_gps_ingest_seconds_bucket{le="0.01"} 496167
+hexfare_gps_ingest_seconds_bucket{le="0.05"} 501157
+hexfare_gps_ingest_seconds_bucket{le="0.1"} 504098
+hexfare_gps_ingest_seconds_bucket{le="1"} 504100
+hexfare_gps_ingest_seconds_bucket{le="+Inf"} 504100
+hexfare_gps_ingest_seconds_count 504100
+hexfare_gps_ingest_seconds_sum 435.323576188
+# TYPE hexfare_ride_to_offer_seconds histogram
+hexfare_ride_to_offer_seconds_bucket{le="0.0001"} 0
+hexfare_ride_to_offer_seconds_bucket{le="0.0005"} 0
+hexfare_ride_to_offer_seconds_bucket{le="0.001"} 204
+hexfare_ride_to_offer_seconds_bucket{le="0.005"} 298
+hexfare_ride_to_offer_seconds_bucket{le="0.01"} 298
+hexfare_ride_to_offer_seconds_bucket{le="0.05"} 300
+hexfare_ride_to_offer_seconds_bucket{le="0.1"} 300
+hexfare_ride_to_offer_seconds_bucket{le="1"} 300
+hexfare_ride_to_offer_seconds_bucket{le="+Inf"} 300
+hexfare_ride_to_offer_seconds_count 300
+hexfare_ride_to_offer_seconds_sum 0.352988251
+# TYPE hexfare_gc_pause_seconds histogram
+hexfare_gc_pause_seconds_bucket{le="0.0001"} 0
+hexfare_gc_pause_seconds_bucket{le="0.0005"} 186
+hexfare_gc_pause_seconds_bucket{le="0.001"} 394
+hexfare_gc_pause_seconds_bucket{le="0.005"} 460
+hexfare_gc_pause_seconds_bucket{le="0.01"} 475
+hexfare_gc_pause_seconds_bucket{le="0.05"} 495
+hexfare_gc_pause_seconds_bucket{le="0.1"} 498
+hexfare_gc_pause_seconds_bucket{le="1"} 501
+hexfare_gc_pause_seconds_bucket{le="+Inf"} 501
+hexfare_gc_pause_seconds_count 501
+hexfare_gc_pause_seconds_sum 1.539587199

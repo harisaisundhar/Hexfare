@@ -1,0 +1,1 @@
+{"events":298,"graph_hash":"f82b9f6da39c49d7e11794395d88ccde0962c7f778e363d5d8471ea12d6108a0","note":"Functional movement/replay smoke; unavailable routes are not replaced by straight lines.","outcomes":{"committed":1,"route_unavailable":5},"trace_hash":"bed34d6818259d71e041a90b3f81588846c786b3a2d137ddf19974b8b0c498ef","verified":true}

@@ -173,13 +173,23 @@ ownership and durable recovery remain separate extensions.
 Generated traces/results live in ignored `artifacts/`. Existing `docs/research/` records prior
 research, including assumptions superseded by the implementation design. Dependencies and
 influences are listed in [NOTICE](NOTICE). [Contributing](CONTRIBUTING.md) · MIT license.
-# Phase 2 measurements
+## Phase 2 measurements
 
 The [measurement ledger](docs/plans/phase-2-measurements.md) and checked-in
-[results](results/phase2/claims.json) contain the road coverage evaluation, eight-process
+[results](results/phase2/capacity/pooled.json) contain the road coverage evaluation, eight-process
 10K-driver benchmark, matching comparison, synthetic event sensitivity and spatial index study.
-The first tested 25 requests/s fails service latency targets despite valid generator scheduling.
-This is a negative exploratory result; a bracketed capacity knee remains unestablished.
+Valid fixed-source 30-second endpoint replications give a pooled service-target bracket of
+**5–25 requests/s with 10K drivers at 1 Hz**: p99 is 26.0 ms at 5/s and 117.0 ms at 25/s.
+Individual runs vary; the ledger retains the misses and invalid generators. These short,
+shared-host measurements use explicit warmup freezing and establish no sustained production SLA.
 
 Install `--extra research` for `hexfare phase2-experiments`; use `hexfare bench-multi --help`
 for synchronized live measurements. The runtime remains a single ephemeral authority.
+
+```sh
+uv sync --extra serve --extra matching --extra research --extra uvloop
+.venv/bin/hexfare bench-multi --manage-server --url ws://127.0.0.1:8787 \
+  --http-port 8788 --drivers 10000 --rates 5 10 25 50 --seconds 30 \
+  --event-loop uvloop --freeze-warmup --spin-us 1500 --out artifacts/capacity-new
+.venv/bin/hexfare bench-report artifacts/capacity-new --out artifacts/capacity-export
+```

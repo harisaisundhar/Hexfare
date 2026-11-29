@@ -81,6 +81,7 @@ class Client:
         # Include the maximum frame header and mask in the conservative size check.
         if (
             self.socket.state.name == "OPEN"
+            and not getattr(self.socket, "paused", True)
             and not transport.is_closing()
             and transport.get_write_buffer_size() + len(payload) + 14 < high
         ):
