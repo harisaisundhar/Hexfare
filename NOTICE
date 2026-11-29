@@ -1,0 +1,14 @@
+Hexfare original source is provided under the MIT License.
+
+Dependency source is not vendored. Installed distributions retain their own licenses:
+H3 / h3-py: Apache-2.0 (https://github.com/uber/h3-py)
+websockets: BSD-3-Clause (https://github.com/python-websockets/websockets)
+NumPy and SciPy: BSD-3-Clause and their distribution's bundled-library notices.
+uvloop (optional): MIT / Apache-2.0 (https://github.com/MagicStack/uvloop)
+
+The synthetic viewer uses no external map tiles and ships no historical trip data.
+The existing research directory cites third-party papers and projects; citations do not
+mean their implementations, data or findings are included or reproduced by this alpha.
+
+Engineering influences: SeedKV's shared-core/replay discipline, FoundationDB simulation,
+TigerBeetle's invariant checks, H3 spatial indexing, and SciPy assignment methods.

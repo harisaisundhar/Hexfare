@@ -1,0 +1,57 @@
+# Local protocol
+
+The server speaks UTF-8 JSON over WebSockets at `ws://127.0.0.1:8787`.
+It is a local laboratory protocol, without user authentication or external deployment support.
+Messages are limited to 16 KiB. The server rejects unknown command fields and malformed types.
+
+Each new connection first receives:
+
+```json
+{"type":"Hello","schema_version":1,"run_id":"server-generated","ephemeral":true}
+```
+
+Every command echoes that run ID and uses this envelope:
+
+```json
+{"schema_version":1,"run_id":"server-generated","type":"Register","data":{"driver_id":"d1","lat":40.755,"lon":-73.985}}
+```
+
+A driver connection registers once. `Registered` returns a server-generated integer session.
+Later commands on that connection must use its driver ID and session. Registering the same driver
+on a new connection fences the previous session and preserves any active assignment.
+
+Driver commands and their data:
+
+- `Register`: `driver_id`, `lat`, `lon`.
+- `Ping`: `driver_id`, `session`, increasing integer `seq`, `lat`, `lon`.
+- `Accept`: `driver_id`, `session`, `hold_id`, boolean `accepted` (default true).
+- `Complete`: `driver_id`, `session`, `assignment_id`.
+
+An `Offer` contains its hold ID, request ID, driver/session, expiry in actor microseconds, and
+predicted pickup milliseconds. Accepting it yields `Assigned`. The driver must complete the exact
+assignment; disconnecting or pinging does not release it. A declined or expired hold can cause the
+request to try another driver.
+
+Rider connections bind their identity with their first command:
+
+```json
+{"schema_version":1,"run_id":"server-generated","type":"Ride","data":{"request_id":"r1","rider_id":"rider1","lat":40.755,"lon":-73.985,"patience_us":5000000}}
+```
+
+`Cancel` takes `request_id` and `rider_id`. Driver and rider roles cannot be mixed on one connection.
+The server returns `Result` with `request_id`, `status`, `assignment_id` and `assignment_status`.
+`searching` and `offered` are pending; `committed` is a terminal matching decision whose assignment
+then has its own lifecycle. Other terminal decisions include `no_supply`, `deadline_exceeded`,
+`cancelled`, `unavailable`, `rejected` and `conflict`.
+
+A retry uses the same ID and identical payload. Reusing the ID with a changed payload is a conflict.
+If a response is lost, retry the original request to learn its outcome. A timeout is not evidence
+that no assignment exists. All outcomes are retained for the bounded run.
+
+An observer connection sends `{"type":"Subscribe","run_id":"server-generated"}`. It receives
+coalesced full `Snapshot` messages, with a run ID and actor event sequence. Snapshots limit recent
+request/assignment history to 500 entries; they are inspection views, not a complete event log.
+An observer cannot issue domain commands.
+
+The demo and bench commands include reference clients. A new server starts a new world and run ID.
+The protocol has no restart reconciliation or cross-owner messages in this alpha.

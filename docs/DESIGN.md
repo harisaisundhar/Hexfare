@@ -1,0 +1,74 @@
+# Dispatch design
+
+The current implementation is the first single-authority increment of the revised architecture.
+One mutable dispatcher owns all obligations. It accepts typed commands and an integer monotonic
+time, and returns ordered effects. It has no sockets, async tasks, wall clock or global RNG.
+The simulator and asyncio server drive this same object.
+
+## Commit and retry rules
+
+An eligible driver may have one hold. The hold names the request, driver session and expiry.
+Acceptance must identify that exact live hold, with `now < expiry`. Acceptance creates an
+assignment and removes the hold. A reservation timer cannot release an assignment.
+
+Driver pings only update location and sequence. Completion or cancellation names an exact
+assignment. Re-registering increments the driver session and preserves active assignments;
+old sessions cannot change state. A duplicate accepted hold returns its existing assignment.
+Duplicate requests return the recorded result; a changed payload under the same ID conflicts.
+Outcomes are retained for the bounded run. Requests beyond the run limit are rejected.
+
+Cancellation preserves the committed matching identity while separately marking the assignment
+cancelled. A response timeout does not prove that commitment failed. Query by retrying the same
+request ID and payload, never by inventing a replacement ride.
+
+## Geography
+
+H3 resolution 9 buckets hold eligible online drivers. Every position update changes coordinates;
+bucket membership changes only at a cell crossing. Candidates are exact-radius filtered using
+haversine distance and ordered by quantized pickup cost and driver ID. Stale positions are filtered
+at query time. ETA is distance / 8 m/s, a declared proxy.
+
+The initial conservative cover scans occupied cell centers and their bounding radii, then filters
+points. It avoids an unproven `k=6 means 2 km` assumption. It is a correctness-oriented baseline,
+not an optimized global spatial tree. Costs scale with occupied cells. Do not extrapolate it to
+large cities without measurement.
+
+## Batch assignment
+
+The optional SciPy adapter minimizes pickup cost after maximizing feasible cardinality. Each rider
+has a private unmatched dummy. Its penalty exceeds the maximum total feasible pickup improvement.
+Rows, candidates and pending jobs are bounded. Native solving happens outside the actor; results
+enter as events and are revalidated against current revisions, deadlines and eligibility.
+The window delay counts toward the rider's waiting time. Solver completions are recorded in replay.
+
+## Deterministic simulation
+
+Virtual events are heap ordered by `(time_us, insertion_seq)`. Semantic keyed random draws keep
+arrivals and acceptance inputs stable across policies. The simulator includes lost offers, delayed
+acceptance, declines and duplicate requests. Trip occupancy includes pickup plus in-trip duration.
+The network benchmark deliberately uses a different, explicitly labeled artificial supply model.
+
+The trace hashes canonical ingress/effects and periodic canonical state digests, with a final state
+digest. Replay re-executes the ingress tape and checks every row and the final digest. Exact replay
+is scoped to compatible code, schema and dependency versions. Different seeds may produce the
+same execution; digest uniqueness across seeds is not an invariant.
+
+## Runtime
+
+One ingress consumer serializes transitions. Each connection has a bounded writer queue. Socket
+writes do not block the domain actor. Slow command consumers are disconnected; observer snapshots
+are coalesced. Timers carry identities so stale deliveries do nothing. Unexpected actor failure
+terminates the host. The browser inspector and HTTP assets bind only to loopback.
+
+The protocol uses small validated JSON messages at present. MessagePack, Prometheus, uvloop and
+larger-scale loaders remain measured extensions, rather than prerequisites for a working slice.
+
+## Fault boundary
+
+This is an ephemeral synthetic laboratory. A process crash ends the whole world. Every fresh host
+has a new run ID and accepts no commands from old runs. It does not recover active trips, replicate
+state, or perform automatic failover. Stable driver-ID ownership and query fanout precede any future
+geographic handoff; durable commitments and reconciliation precede restart safety claims.
+
+The surge controller is an isolated policy primitive with dimensionless pressure and elapsed-time
+rate limits. It is not yet integrated into a calibrated rider/driver-response experiment or the map.

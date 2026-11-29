@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Hexfare · City inspector</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><a href="/" class="brand">HEXFARE<span>dispatch laboratory</span></a>
+    <div id="connection" role="status">Connecting</div></header>
+  <main>
+    <section class="intro"><p class="eyebrow">ONE CITY. EVERY DECISION.</p>
+      <h1>A city you can replay.</h1>
+      <p>Inspect the fleet, follow an assignment, and see the state behind the movement.</p>
+    </section>
+    <section class="metrics" aria-label="City statistics">
+      <div><span id="fleet">0</span><label>drivers</label></div>
+      <div><span id="idle">0</span><label>available</label></div>
+      <div><span id="active">0</span><label>active assignments</label></div>
+      <div><span id="matched">0</span><label>committed requests</label></div>
+      <div><span id="clock">0:00</span><label>actor time</label></div>
+    </section>
+    <div class="workspace">
+      <section class="map-panel">
+        <div class="panel-heading"><h2>Manhattan · synthetic fleet</h2><span>Longitude / latitude</span></div>
+        <svg id="city" viewBox="0 0 920 620" role="img" aria-label="Fleet positions and assignments">
+          <defs><pattern id="grid" width="46" height="31" patternUnits="userSpaceOnUse">
+            <path d="M 46 0 L 0 0 0 31" fill="none" stroke="currentColor" stroke-width="0.5"/>
+          </pattern></defs>
+          <rect width="920" height="620" fill="url(#grid)" class="grid"/>
+          <g id="assignments"></g><g id="requests"></g><g id="drivers"></g>
+        </svg>
+        <div class="legend"><span><i class="available"></i>Available</span>
+          <span><i class="held"></i>Held</span><span><i class="assigned"></i>Assigned</span>
+          <span><i class="rider"></i>Request</span></div>
+        <div class="transport" id="transport" hidden>
+          <button id="play">Pause</button><button id="step">Step</button>
+          <input id="seek" type="range" min="0" max="0" value="0" aria-label="Replay frame">
+          <span id="frame-number"></span>
+        </div>
+      </section>
+      <aside>
+        <section class="selection"><p class="eyebrow">SELECT A DRIVER</p><h2 id="selection-title">Follow an obligation</h2>
+          <p id="selection-copy">Click a driver on the map to inspect its session, location and assignment.</p>
+          <dl id="details"></dl></section>
+        <section><h2>Recent decisions</h2><div id="decisions" aria-live="off"></div></section>
+      </aside>
+    </div>
+    <footer><span>Haversine ETA proxy · synthetic coordinates · ephemeral run</span>
+      <span id="run">No run loaded</span></footer>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

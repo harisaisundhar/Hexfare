@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hexfare"
+version = "0.1.0a1"
+description = "A deterministic ride-dispatch laboratory: serve, simulate, break, replay."
+readme = "README.md"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = ["h3>=4.2,<5"]
+
+[project.optional-dependencies]
+serve = ["websockets>=14,<18"]
+matching = ["scipy>=1.15,<2"]
+uvloop = ["uvloop>=0.21; sys_platform != 'win32'"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[project.scripts]
+hexfare = "hexfare.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hexfare"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src", "/tests", "/README.md", "/LICENSE", "/NOTICE", "/CONTRIBUTING.md",
+  "/docs/DESIGN.md", "/docs/IMPLEMENTATION.md", "/pyproject.toml", "/uv.lock",
+  "/.python-version",
+]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
