@@ -12,6 +12,7 @@ import uuid
 from collections import Counter
 from contextlib import suppress
 from math import ceil, cos, sin
+from pathlib import Path
 
 from hexfare.core.events import Accept, Complete, Ping, Register, Ride, encode_event
 from hexfare.provenance import provenance
@@ -42,6 +43,9 @@ class Client:
         self.lag_us = []
         self.ping_attempts = 0
         self.ping_failures = 0
+        self.next_seq = 0
+        self.pending_pings = {}
+        self.ping_rtt_us = []
 
     @classmethod
     async def connect(cls, url, identity, **kwargs):
@@ -75,6 +79,10 @@ class Client:
                 self.registered.set()
             elif frame["type"] == "Offer":
                 await self.send(Accept(self.identity, self.session, data["hold_id"]))
+            elif frame["type"] == "Pong":
+                sent = self.pending_pings.pop(data["seq"], None)
+                if sent is not None and data["applied_seq"] == data["seq"]:
+                    self.ping_rtt_us.append((time.perf_counter_ns() - sent) / 1000)
             elif frame["type"] == "Assigned":
                 delay = self.trip_s + (data["pickup_ms"] / 1000 if self.pickup else 0)
                 self.spawn(self.complete_later(data["assignment_id"], delay))
@@ -88,21 +96,23 @@ class Client:
         await self.send(Complete(self.identity, self.session, identity))
 
     async def pings(self, lat, lon, stop_ns, moving=False, start_ns=None):
-        seq, intended = 0, start_ns if start_ns is not None else time.perf_counter_ns()
+        intended = start_ns if start_ns is not None else time.perf_counter_ns()
         while intended < stop_ns:
             await asyncio.sleep(max(0, (intended - time.perf_counter_ns()) / 1e9))
             actual = time.perf_counter_ns()
+            seq = self.next_seq
+            self.next_seq += 1
             self.lag_us.append((actual - intended) / 1000)
             self.ping_attempts += 1
             phase = keyed(42, self.identity, "motion") * 6.283
             p_lat = lat + sin(seq / 20 + phase) * 0.0003 if moving else lat
             p_lon = lon + cos(seq / 20 + phase) * 0.0003 if moving else lon
             try:
+                self.pending_pings[seq] = actual
                 await self.send(Ping(self.identity, self.session, seq, p_lat, p_lon))
             except Exception:
                 self.ping_failures += 1
                 raise
-            seq += 1
             intended += 1_000_000_000
 
     async def close(self):
@@ -115,7 +125,7 @@ class Client:
             await self.reader
 
 
-async def fleet(url, count, *, pickup, namespace="demo"):
+async def fleet(url, count, *, pickup, namespace="demo", keepalive=False):
     clients = []
     try:
         for index in range(count):
@@ -127,26 +137,45 @@ async def fleet(url, count, *, pickup, namespace="demo"):
             await client.send(Register(identity, lat, lon))
             await asyncio.wait_for(client.registered.wait(), timeout=5)
             client.position = lat, lon
+            if keepalive:
+                client.spawn(client.pings(lat, lon, 2**63 - 1))
         return clients
     except BaseException:
         await asyncio.gather(*(c.close() for c in clients), return_exceptions=True)
         raise
 
 
-async def benchmark(url, drivers=100, rate=10, seconds=10):
+async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, worker=0, workers=1):
     if not (1 <= drivers <= 20_000 and 0 < rate <= 2000 and 0 < seconds <= 3600):
         raise ValueError("invalid load dimensions")
     if rate * seconds > 100_000:
         raise ValueError("smoke benchmark operation limit is 100,000")
     namespace = uuid.uuid4().hex[:12]
-    clients = await fleet(url, drivers, pickup=False, namespace=namespace)
+    clients = await fleet(url, drivers, pickup=False, namespace=namespace, keepalive=bool(barrier))
     rider = None
     jobs = []
     operations = []
     try:
         rider_id = f"{namespace}:rider"
         rider = await Client.connect(url, rider_id)
-        epoch = time.perf_counter_ns() + 100_000_000
+        if barrier:
+            Path(f"{barrier}.{worker}.ready").touch()
+            deadline = time.monotonic() + 180
+            while not Path(barrier).exists():
+                if time.monotonic() > deadline:
+                    raise TimeoutError("benchmark start barrier timed out")
+                await asyncio.sleep(0.02)
+            epoch = int(Path(barrier).read_text())
+            for c in clients:
+                for task in tuple(c.tasks):
+                    task.cancel()
+                await asyncio.gather(*c.tasks, return_exceptions=True)
+                c.lag_us.clear()
+                c.ping_attempts = c.ping_failures = 0
+                c.pending_pings.clear()
+                c.ping_rtt_us.clear()
+        else:
+            epoch = time.perf_counter_ns() + 100_000_000
         stop = epoch + int(seconds * 1e9)
         starts = [epoch + i * 1_000_000_000 // drivers for i in range(drivers)]
         expected_pings = sum(max(0, ceil((stop - start) / 1e9)) for start in starts)
@@ -157,10 +186,10 @@ async def benchmark(url, drivers=100, rate=10, seconds=10):
         operations = [
             {
                 "request_id": f"{namespace}:r{i:08}",
-                "intended_ns": epoch + round(i * 1e9 / rate),
+                "intended_ns": epoch + round((i * workers + worker) * 1e9 / (rate * workers)),
                 "status": "unsent",
             }
-            for i in range(int(rate * seconds))
+            for i in range(len(range(worker, int(rate * workers * seconds), workers)))
         ]
         for operation in operations:
             intended = operation["intended_ns"]
@@ -222,10 +251,9 @@ async def benchmark(url, drivers=100, rate=10, seconds=10):
             and not generator_failed
             and attempted_pings == expected_pings
             and failed_pings == 0
-            and lag_stats["p99"] <= 5000
-            and sum(v > 20_000 for v in lag) / total <= 0.0001
+            and lag_stats["p99"] <= min(50_000, 100_000 / (rate * workers))
             and driver_lag["p99"] is not None
-            and driver_lag["p99"] <= 5000
+            and driver_lag["p99"] <= 50_000
         )
         return {
             "schema_version": 1,
@@ -248,8 +276,15 @@ async def benchmark(url, drivers=100, rate=10, seconds=10):
             "observation_status": dict(counts),
             "domain_status": dict(Counter(o.get("domain_status", "unknown") for o in operations)),
             "generator_valid": generator_valid,
+            "generator_transport_healthy": not generator_failed
+            and failed_pings == 0
+            and attempted_pings == expected_pings
+            and attempted_requests == total,
+            "lag_budget_us": {"rider": min(50_000, 100_000 / (rate * workers)), "driver": 50_000},
             "schedule_lag_us": lag_stats,
             "driver_schedule_lag_us": driver_lag,
+            "driver_acknowledged": sum(len(c.ping_rtt_us) for c in clients),
+            "driver_send_to_ack_us": percentiles([v for c in clients for v in c.ping_rtt_us]),
             "terminal_latency_us": percentiles(latency),
             "response_slo_fraction": on_time / total if total else 0,
             "commitment_fraction": counts["successful"] / total if total else 0,

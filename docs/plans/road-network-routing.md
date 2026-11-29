@@ -44,3 +44,40 @@ handling, regional-scale acceleration and time-varying traffic are separate exte
 - Browser street context, road movement, coverage and OSM attribution verified without console
   errors. Clean base-wheel road import/calibration/movement/replay and recorded batch replay without
   SciPy verified. Final package/checkpoint receipts are recorded with the implementation progress.
+
+## Follow-up: real trips and expanded map
+
+An expanded Midtown extract (0.007° per side, 11,076,628 source bytes; graph hash
+`6f88e6b37786234f44bbe88196c1bac6c607fcc5492b1ec4218d76b15a779921`) contains 276 nodes and
+373 directed edges. A geographically filtered 23 January 2015 training-date sample contains
+60 valid trips. Calibration routed 21 (15 training and 6 internal holdout) and could not route 39;
+the fitted global slowdown was 1.408. Internal held-out mean absolute error was 312.4 seconds,
+versus 305.3 seconds before fitting. This small result does not demonstrate improvement.
+
+An independently fetched 30 January window yielded 57 valid trips; 29 routed and 28 did not.
+The conditional mean absolute error for those 29 occupied-trip durations was 135.2 seconds
+(median 64.9, p95 473.3). These are selected short trips in a small geography, not pickup ETAs.
+The current OSM snapshot differs in time from the 2015 trips. Neither sample is representative
+of a city-wide operating day. Local receipts: `artifacts/midtown-real-calibration.json` and
+`artifacts/midtown-independent-evaluation.json`; raw inputs and graph remain in ignored data/cache.
+
+This addresses the earlier inability to fit a real-data profile, but coverage and error remain
+insufficient to treat the travel model as validated. Next: improve graph connectivity and snap
+coverage with an auditable buffered extract, analyze exclusions and outliers, then evaluate on
+additional independent dates and compare against an explicit baseline before policy claims.
+
+Phase 2 remains open: the planned calibrated multi-process load generator and valid 10K-driver
+knee, three measured experiment outputs/charts, and revised decisions around the original
+multi-shard scope are not yet complete. Do not mark the phase finished on these calibration results.
+
+The new `evaluate-travel` command makes the independent-date comparison repeatable and checks the
+training receipt identity and non-overlapping time windows. On the 30 January sample, the baseline
+conditional mean absolute error was 132.13 seconds and the fitted profile's was 135.15 seconds,
+both on the same 29 routable trips; the remaining 28 trips are reported as unavailable. The fitted
+model did not improve mean error in this small sample. Receipt: `artifacts/midtown-evaluation-paired.json`.
+
+The subsequent [Phase 2 measurement closeout](phase-2-measurements.md) supersedes the open-work
+list above. Complete-way import improves the graph to 333 nodes/440 edges and independent-date
+coverage to 30/57, while fitted mean error remains worse than baseline. Eight-process benchmark
+and three exploratory experiment reports/plots are checked in under `results/phase2`; stronger
+capacity and calibration claims remain unmet and explicitly disclosed.

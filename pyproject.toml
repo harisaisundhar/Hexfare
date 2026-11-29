@@ -14,6 +14,7 @@ dependencies = ["h3>=4.2,<5"]
 [project.optional-dependencies]
 serve = ["websockets>=14,<18"]
 matching = ["scipy>=1.15,<2"]
+research = ["matplotlib>=3.10,<4", "rtree>=1.4,<2"]
 uvloop = ["uvloop>=0.21; sys_platform != 'win32'"]
 
 [dependency-groups]
@@ -31,6 +32,7 @@ include = [
   "/docs/DESIGN.md", "/docs/IMPLEMENTATION.md", "/pyproject.toml", "/uv.lock",
   "/docs/PROTOCOL.md", "/docs/plans",
   "/docs/RESEARCH.md", "/docs/ROUTING.md", "/examples",
+  "/results/phase2",
   "/.python-version",
 ]
 

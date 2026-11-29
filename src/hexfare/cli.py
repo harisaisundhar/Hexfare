@@ -84,6 +84,7 @@ def parser() -> argparse.ArgumentParser:
         cmd.add_argument("--port", type=int, default=8787)
         cmd.add_argument("--http-port", type=int, default=8788)
         cmd.add_argument("--drivers", type=int, default=60)
+        cmd.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
     view = commands.add_parser("view", help="inspect a simulation replay in the browser")
     view.add_argument("path")
     view.add_argument("--port", type=int, default=8788)
@@ -93,6 +94,20 @@ def parser() -> argparse.ArgumentParser:
     bench.add_argument("--rate", type=float, default=10)
     bench.add_argument("--seconds", type=float, default=10)
     bench.add_argument("--out", default="artifacts/bench.json")
+    multi = commands.add_parser("bench-multi", help="supervised synchronized process benchmark")
+    multi.add_argument("--url", default="ws://127.0.0.1:8787")
+    multi.add_argument("--drivers", type=int, default=10000)
+    multi.add_argument("--workers", type=int, default=8)
+    multi.add_argument("--seconds", type=float, default=10)
+    multi.add_argument(
+        "--rates", type=float, nargs="+", default=[25, 50, 100, 200, 300, 400, 500, 750, 1000]
+    )
+    multi.add_argument("--out", required=True)
+    phase2 = commands.add_parser(
+        "phase2-experiments", help="matching, synthetic spike and index reports"
+    )
+    phase2.add_argument("--dataset", required=True)
+    phase2.add_argument("--out", required=True)
     bugs = commands.add_parser("bugs", help="demonstrate directed domain mutation detection")
     bugs.add_argument("--out", default="artifacts/bugs.json")
     bugs.add_argument("--failure-dir", default="artifacts/failures")
@@ -164,6 +179,11 @@ def parser() -> argparse.ArgumentParser:
     roads = commands.add_parser("import-roads", help="normalize a bounded OSM XML motor graph")
     roads.add_argument("path")
     roads.add_argument("--out", required=True)
+    roads.add_argument(
+        "--retain-complete-ways",
+        action="store_true",
+        help="retain supplied road geometry beyond crop; bbox is not coverage",
+    )
     fetch_roads = commands.add_parser("fetch-roads", help="fetch a small OSM XML extract")
     fetch_roads.add_argument(
         "--bbox", type=float, nargs=4, required=True, metavar=("WEST", "SOUTH", "EAST", "NORTH")
@@ -177,12 +197,42 @@ def parser() -> argparse.ArgumentParser:
     calibration.add_argument("--dataset", required=True)
     calibration.add_argument("--seed", type=int, default=0)
     calibration.add_argument("--out", required=True)
+    evaluation = commands.add_parser(
+        "evaluate-travel", help="evaluate a frozen profile on a separate date"
+    )
+    evaluation.add_argument("--road-graph", required=True)
+    evaluation.add_argument("--training", required=True)
+    evaluation.add_argument("--evaluation", required=True)
+    evaluation.add_argument("--profile", required=True)
+    evaluation.add_argument("--out", required=True)
     return root
 
 
 def main() -> None:
     args = parser().parse_args()
     try:
+        if args.command == "bench-multi":
+            from hexfare.benchmark import multiprocess
+
+            print(
+                json.dumps(
+                    multiprocess(
+                        args.out,
+                        url=args.url,
+                        drivers=args.drivers,
+                        rates=args.rates,
+                        seconds=args.seconds,
+                        workers=args.workers,
+                    ),
+                    indent=2,
+                )
+            )
+            return
+        if args.command == "phase2-experiments":
+            from hexfare.phase2 import experiments
+
+            print(json.dumps(experiments(args.out, args.dataset), indent=2))
+            return
         if args.command == "sim":
             scenario = Scenario(
                 seed=args.seed,
@@ -319,7 +369,7 @@ def main() -> None:
         elif args.command == "import-roads":
             from hexfare.routing.graph import import_osm
 
-            graph = import_osm(args.path)
+            graph = import_osm(args.path, retain_complete_ways=args.retain_complete_ways)
             write_json(args.out, graph)
             print(
                 json.dumps(
@@ -343,6 +393,20 @@ def main() -> None:
 
             result = calibrate(
                 load_graph(args.road_graph), load_workload(args.dataset), seed=args.seed
+            )
+            write_json(args.out, result)
+            print(json.dumps(result, indent=2))
+        elif args.command == "evaluate-travel":
+            from hexfare.data.trips import load_workload
+            from hexfare.routing.calibrate import evaluate_calibration
+            from hexfare.routing.graph import load_graph
+
+            receipt = json.loads(Path(args.profile).read_text())
+            result = evaluate_calibration(
+                load_graph(args.road_graph),
+                load_workload(args.training),
+                load_workload(args.evaluation),
+                receipt,
             )
             write_json(args.out, result)
             print(json.dumps(result, indent=2))
@@ -392,6 +456,7 @@ def main() -> None:
                     args.port,
                     args.http_port,
                     demo_drivers=args.drivers if args.command == "demo" else 0,
+                    policy=args.policy,
                 )
             )
         elif args.command == "view":

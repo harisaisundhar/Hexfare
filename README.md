@@ -173,3 +173,14 @@ ownership and durable recovery remain separate extensions.
 Generated traces/results live in ignored `artifacts/`. Existing `docs/research/` records prior
 research, including assumptions superseded by the implementation design. Dependencies and
 influences are listed in [NOTICE](NOTICE). [Contributing](CONTRIBUTING.md) · MIT license.
+# Phase 2 measurements
+
+The [measurement ledger](docs/plans/phase-2-measurements.md) and checked-in
+[results](results/phase2/claims.json) contain the road coverage evaluation, eight-process
+10K-driver benchmark, matching comparison, synthetic event sensitivity and spatial index study.
+The first tested 25 requests/s fails service latency targets despite valid generator scheduling.
+This is a negative exploratory result; a bracketed capacity knee remains unestablished.
+
+Install `--extra research` for `hexfare phase2-experiments`; use `hexfare bench-multi --help`
+for synchronized live measurements. The runtime remains a single ephemeral authority.
+

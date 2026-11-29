@@ -1,0 +1,1 @@
+{"500_matches_per_second":"not reached; stopped at first service miss","calibration_improves_independent_mean_error":false,"first_tested_service_miss_rate":25,"knee_note":"left-censored: no passing lower rate measured; capacity is below tested range under this configuration","p99_below_50ms":"miss","ten_thousand_driver_sockets":"measured"}

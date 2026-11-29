@@ -233,12 +233,14 @@ class Host:
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
 
-async def run(port=8787, http_port=8788, demo_drivers=0):
+async def run(port=8787, http_port=8788, demo_drivers=0, policy="greedy"):
     try:
         from websockets.asyncio.server import serve
     except ImportError as exc:
         raise RuntimeError("server requires: uv sync --extra serve") from exc
-    host = Host()
+    from hexfare.core.model import Config
+
+    host = Host(Dispatcher(Config(policy=policy)))
     http = viewer_server(http_port, ws_port=port, metrics_provider=host.metrics)
     consumer = host.spawn(host.consume())
     host.spawn(host.feed())

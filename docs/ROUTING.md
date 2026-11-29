@@ -87,6 +87,10 @@ and trace; global counters still describe the full run. Proxy frames retain thei
 
 ## Calibration and evaluation
 
+`evaluate-travel --road-graph GRAPH --training TRAINING --evaluation EVALUATION --profile PROFILE
+--out REPORT` compares the frozen fit with its baseline on a separate, non-overlapping time window.
+It validates the training dataset identity and reports unavailable routes alongside conditional errors.
+
 ```sh
 uv run hexfare import-tlc examples/road-trips.csv --start 2015-01-23T18:00:00 --seconds 240 \
   --out data/cache/road-trips.json
@@ -130,3 +134,10 @@ must fit the existing worker input budget. Studies retain their child-process wa
 Lane-level routing, full conditional/via-way restriction evaluation, reliable historical map
 reconstruction, calibrated time-varying traffic, regional-scale acceleration and navigation-grade
 map matching remain extensions. This model is not navigation guidance.
+# Complete-way coverage
+
+`import-roads --retain-complete-ways` retains supplied way nodes beyond the requested crop.
+Access restrictions and barriers still apply. The receipt distinguishes requested bounds from
+the geometry envelope; neither envelope nor a larger graph guarantees connectivity. Use the
+same graph for fitting and independent-date evaluation; profile fingerprints cannot be mixed.
+

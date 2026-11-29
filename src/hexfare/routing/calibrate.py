@@ -2,6 +2,7 @@
 
 import hashlib
 from dataclasses import asdict, replace
+from datetime import datetime, timedelta
 from statistics import median
 
 from hexfare.data.trips import validate_workload
@@ -121,3 +122,59 @@ def calibrated_profile(receipt, graph):
     ):
         raise ValueError("calibration receipt checksum or graph mismatch")
     return Profile(**receipt["profile"])
+
+
+def evaluate_calibration(graph, training, evaluation, receipt):
+    """Compare the frozen fit and baseline on an independent, non-overlapping window."""
+    if receipt["dataset_hash"] != training["dataset_hash"]:
+        raise ValueError("calibration training dataset does not match receipt")
+    training_trips = validate_workload(training)
+    evaluation_trips = validate_workload(evaluation)
+    start = datetime.fromisoformat(training["start_utc"])
+    end = start + timedelta(microseconds=training["duration_us"])
+    test_start = datetime.fromisoformat(evaluation["start_utc"])
+    test_end = test_start + timedelta(microseconds=evaluation["duration_us"])
+    if training["dataset_hash"] == evaluation["dataset_hash"] or max(start, test_start) < min(
+        end, test_end
+    ):
+        raise ValueError("evaluation window must not overlap the calibration window")
+    profile = calibrated_profile(receipt, graph)
+    baseline = Profile(**receipt["base_profile"])
+    routers = [
+        RoadRouter({"schema_version": 1, "graph": graph, "profile": asdict(p)})
+        for p in (baseline, profile)
+    ]
+    errors = [[], []]
+    missing = []
+    for trip in evaluation_trips:
+        endpoints = ((trip.pickup_lat, trip.pickup_lon), (trip.dropoff_lat, trip.dropoff_lon))
+        routes = [router.route(*endpoints) for router in routers]
+        if any(route is None or route.duration_us <= route.access_us for route in routes):
+            missing.append(trip.request_id)
+            continue
+        for result, route in zip(errors, routes, strict=True):
+            result.append(abs(route.duration_us - trip.duration_us) / 1_000_000)
+    return {
+        "schema_version": 1,
+        "kind": "independent_road_evaluation",
+        "graph_hash": graph["graph_hash"],
+        "calibration_hash": receipt["calibration_hash"],
+        "training_dataset_hash": training["dataset_hash"],
+        "evaluation_dataset_hash": evaluation["dataset_hash"],
+        "training_window": [start.isoformat(), end.isoformat()],
+        "evaluation_window": [test_start.isoformat(), test_end.isoformat()],
+        "coverage": {
+            "training_rows": len(training_trips),
+            "evaluation_rows": len(evaluation_trips),
+            "routed": len(errors[0]),
+            "unavailable": len(missing),
+            "unavailable_ids": missing,
+        },
+        "baseline_absolute_error_s": quantiles(errors[0]),
+        "fitted_absolute_error_s": quantiles(errors[1]),
+        "limitations": [
+            "Errors are conditional on both routers finding a nonzero route.",
+            "Observed occupied time is not a pickup ETA.",
+            "Compare source selection and map dates before drawing conclusions.",
+        ],
+    }

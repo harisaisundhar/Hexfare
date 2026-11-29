@@ -89,7 +89,7 @@ def load_graph(path):
     return graph
 
 
-def import_osm(path):
+def import_osm(path, *, retain_complete_ways=False):
     path = Path(path)
     if path.stat().st_size > MAX_XML_BYTES:
         raise ValueError("OSM source exceeds 16 MiB budget")
@@ -228,9 +228,13 @@ def import_osm(path):
                 counts["excluded_missing_or_barrier_segments"] += 1
                 continue
             length = distance_m(*nodes[start][1:3], *nodes[end][1:3])
-            if bbox is not None and any(
-                not (bbox[0] <= nodes[i][2] <= bbox[2] and bbox[1] <= nodes[i][1] <= bbox[3])
-                for i in (start, end)
+            if (
+                not retain_complete_ways
+                and bbox is not None
+                and any(
+                    not (bbox[0] <= nodes[i][2] <= bbox[2] and bbox[1] <= nodes[i][1] <= bbox[3])
+                    for i in (start, end)
+                )
             ):
                 counts["excluded_boundary_segments"] += 1
                 continue
@@ -265,6 +269,17 @@ def import_osm(path):
     }
     fixture = root.attrib.get("generator") == "Hexfare hand-authored fixture"
     graph["source"]["bbox"] = bbox
+    if retain_complete_ways:
+        graph["source"]["requested_bbox"] = bbox
+        graph["source"]["bbox"] = [
+            min(n[2] for n in graph["nodes"]),
+            min(n[1] for n in graph["nodes"]),
+            max(n[2] for n in graph["nodes"]),
+            max(n[1] for n in graph["nodes"]),
+        ]
+        graph["limitations"].append(
+            "Complete supplied ways retained beyond requested crop; bounding box is not coverage."
+        )
     if fixture:
         graph["source"].update(
             attribution="Hexfare hand-authored fixture",

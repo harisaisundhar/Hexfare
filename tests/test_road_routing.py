@@ -12,7 +12,7 @@ from hexfare.core.effects import Schedule, Solve
 from hexfare.core.events import Register, Ride, Timer
 from hexfare.core.model import Config
 from hexfare.data.trips import normalize
-from hexfare.routing.calibrate import calibrate, calibrated_profile
+from hexfare.routing.calibrate import calibrate, calibrated_profile, evaluate_calibration
 from hexfare.routing.graph import graph_hash, import_osm, validate_graph
 from hexfare.routing.road import Profile, RoadRouter, RoutingBudgetError, bind_routing
 from hexfare.sim.artifacts import captured_execution, replay_bundle, save_bundle
@@ -185,6 +185,9 @@ def test_calibration_does_not_fit_heldout_targets(tmp_path):
         return normalize(path, start="2015-01-23T18:00:00", seconds=60)
 
     original = calibrate(road.spec["graph"], write())
+    training = write()
+    with pytest.raises(ValueError, match="must not overlap"):
+        evaluate_calibration(road.spec["graph"], training, training, original)
     changed = calibrate(road.spec["graph"], write(original["heldout_ids"]))
     assert original["profile"] == changed["profile"]
     assert set(original["training_ids"]).isdisjoint(original["heldout_ids"])

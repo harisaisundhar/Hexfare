@@ -20,7 +20,9 @@ plan is a research input; its HRW geographic handoff and TTL-only restart recove
   mutant controls and final bundle replay gate minimality. Timeout and cancellation preserve the
   best completed candidate. Worker traces remain on disk; legacy success traces remain readable.
 - Asyncio WebSocket server, bounded writer queues, a live synthetic city and offline replay viewer.
-- A single-process open-loop smoke generator retaining every intended rider operation.
+- Single-process smoke and supervised eight-process open-loop generators retaining every intended
+  rider operation, synchronized start barriers, warm fleet heartbeats, explicit schedule validity
+  and ping acknowledgement latency. Measured overload is retained separately from valid capacity.
 - Official coordinate-era TLC fetch/import, source receipts/checksums, timezone and quality
   validation, stable normalized trip roots and filtering/selection accounting.
 - Pickup/occupied movement with observed historical durations, final dropoff location before
@@ -58,7 +60,9 @@ research or capacity measurements. Release verification is recorded in the
    restriction support, time-varying traffic, calibrated driver behaviour and supply initialization.
 3. Powered multi-window held-out experiments and calibrated price response. The implemented surge
    model is an explicit sensitivity experiment, not a finding about real rider economics.
-4. HDR/multi-process calibration and repeated 10K-socket measurements; no capacity headline yet.
+4. Repeated isolated capacity measurements and a bracketed knee. The Phase 2 eight-process
+   10K-socket experiment has a valid generator and fails service targets at the first tested rate;
+   see [measurement closeout](plans/phase-2-measurements.md). No capacity headline follows.
 5. Incremental observer snapshots and larger map rendering budgets after measurement.
 6. Static driver-ID owners and request coordination; then durable recovery in a separate release.
 
