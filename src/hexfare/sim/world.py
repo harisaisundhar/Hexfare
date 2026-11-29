@@ -23,7 +23,7 @@ from hexfare.core.events import (
     decode_event,
     encode_event,
 )
-from hexfare.core.model import Config
+from hexfare.core.model import Config, record
 from hexfare.provenance import provenance
 from hexfare.sim.checks import Violation, check
 from hexfare.solver import solve
@@ -63,27 +63,107 @@ class Recorder:
         self.actor = actor
         self.tape: list[dict] = []
         self.digest = hashlib.sha256()
+        self.failure = None
 
     def apply(self, event, at_us: int):
-        effects = self.actor.step(event, at_us)
-        check(self.actor)
+        before = None
+        live_hold = True
+        if isinstance(event, Ping):
+            driver = self.actor.drivers.get(event.driver_id)
+            if driver and driver.session != event.session:
+                before = record(driver)
+        if isinstance(event, Accept):
+            hold = self.actor.holds.get(event.hold_id)
+            live_hold = bool(
+                hold
+                and hold.driver_id == event.driver_id
+                and hold.session == event.session
+                and at_us < hold.expires_us
+            )
+            live_hold |= event.hold_id in self.actor.hold_results
         row = {
             "at_us": at_us,
             "event": encode_event(event),
-            "effects": [{"type": type(e).__name__, "data": asdict(e)} for e in effects],
         }
+        phase = "step"
+        try:
+            effects = self.actor.step(event, at_us)
+            row["effects"] = [{"type": type(e).__name__, "data": asdict(e)} for e in effects]
+            phase = "after_step"
+            check(self.actor)
+            if before is not None and record(self.actor.drivers[event.driver_id]) != before:
+                raise Violation("SESSION_FENCE", "a replaced session changed driver state")
+            if not live_hold and any(isinstance(e, Send) and e.kind == "Assigned" for e in effects):
+                raise Violation("LIVE_HOLD_REQUIRED", "commit without a live hold")
+        except Exception as exc:
+            row.setdefault("effects", None)
+            self.failure = {
+                "category": "invariant" if isinstance(exc, Violation) else "exception",
+                "check_id": getattr(exc, "code", type(exc).__name__),
+                "check_version": 1,
+                "phase": phase,
+                "operation_kind": type(event).__name__,
+                "subject_roots": {
+                    key: getattr(event, key)
+                    for key in ("driver_id", "request_id")
+                    if hasattr(event, key)
+                },
+                "detail": str(exc),
+            }
+            row["failure"] = self.failure
+            self._append(row)
+            raise CapturedFailure(self) from exc
+        self._append(row)
+        return effects
+
+    def _append(self, row):
         if len(self.tape) % 128 == 0:
-            row["state_hash"] = hashlib.sha256(canonical(self.actor.snapshot())).hexdigest()
+            try:
+                row["state_hash"] = hashlib.sha256(canonical(self.actor.snapshot())).hexdigest()
+            except Exception:
+                if self.failure is None:
+                    raise
         encoded = canonical(row)
         self.digest.update(len(encoded).to_bytes(8, "big"))
         self.digest.update(encoded)
         self.tape.append(row)
-        return effects
 
     def hexdigest(self):
         digest = self.digest.copy()
         digest.update(canonical(self.actor.snapshot()))
         return digest.hexdigest()
+
+    def finalize(self):
+        if any(r.status not in TERMINAL for r in self.actor.requests.values()):
+            self.fail(Violation("LIVE", "requests remained unresolved after drain"), "finalize")
+        if any(a.status == "active" for a in self.actor.assignments.values()):
+            self.fail(Violation("LIVE_TRIP", "assignments remained active after drain"), "finalize")
+
+    def fail(self, error, phase):
+        self.failure = {
+            "category": "invariant",
+            "check_id": error.code,
+            "check_version": 1,
+            "phase": phase,
+            "operation_kind": "Observation",
+            "subject_roots": {},
+            "detail": str(error),
+        }
+        self._append(
+            {
+                "at_us": self.actor.now_us,
+                "observation": phase,
+                "effects": None,
+                "failure": self.failure,
+            }
+        )
+        raise CapturedFailure(self) from error
+
+
+class CapturedFailure(Violation):
+    def __init__(self, recorder):
+        self.recorder = recorder
+        super().__init__(recorder.failure["check_id"], recorder.failure["detail"])
 
 
 def simulate(scenario: Scenario, config: Config | None = None) -> dict:
@@ -122,7 +202,7 @@ def simulate(scenario: Scenario, config: Config | None = None) -> dict:
     while heap:
         at_us, _, event = heapq.heappop(heap)
         if len(recorder.tape) >= 2_000_000:
-            raise Violation("STORM", "two million event budget exceeded")
+            recorder.fail(Violation("STORM", "two million event budget exceeded"), "harness")
         effects = recorder.apply(event, at_us)
         if isinstance(event, Ping) and at_us < scenario.duration_us:
             driver = actor.drivers[event.driver_id]
@@ -167,10 +247,7 @@ def simulate(scenario: Scenario, config: Config | None = None) -> dict:
         if at_us >= next_frame:
             frames.append(actor.snapshot())
             next_frame = at_us + 1_000_000
-    if any(r.status not in TERMINAL for r in actor.requests.values()):
-        raise Violation("LIVE", "requests remained unresolved after drain")
-    if any(a.status == "active" for a in actor.assignments.values()):
-        raise Violation("LIVE_TRIP", "assignments remained active after drain")
+    recorder.finalize()
     frames.append(actor.snapshot())
     counts = Counter(r.status for r in actor.requests.values())
     pickup = sorted(a.pickup_ms for a in actor.assignments.values())

@@ -42,7 +42,20 @@ uv run hexfare compare --seeds 3
 ```
 
 `bugs` currently demonstrates two directed mutations with matching checkers and clean controls.
-It is not yet the larger mutation/minimization corpus described in the research plan. `compare`
+It also writes a checksummed failure bundle per case and prints its path. Reproduce and reduce one:
+
+```sh
+uv run hexfare replay artifacts/failures/failure-<id>
+uv run hexfare minimize artifacts/failures/failure-<id> --out artifacts/reduced
+```
+
+Reduction regenerates consequences from directed operation groups, preserves the failure fingerprint,
+and verifies the reduced case three times plus its clean control. Time/run budgets are finite;
+incomplete reductions never claim minimality. Legacy successful v1 replay files remain supported.
+Current minimization supports the two directed greedy recipes, not arbitrary tapes or batch traces.
+Source changes require regenerating bundles or checking out the original code for exact replay.
+
+This is not yet the larger mutation corpus described in the research plan. `compare`
 uses paired synthetic arrivals and includes batching delay in request-to-pickup wait.
 
 ## Exercise real sockets
@@ -70,7 +83,7 @@ Use a fresh server for each independent smoke run so prior assignments do not al
 
 The index starts with a conservative occupied-cell scan, and travel time uses a haversine/speed
 proxy. Surge is an isolated controller primitive, not yet an evaluated pricing model. Historical
-data adapters, automatic trace minimization, distributed ownership and durable recovery remain
+data adapters, general scenario/fault minimization, distributed ownership and durable recovery remain
 explicit next increments.
 
 Generated traces/results live in ignored `artifacts/`. Existing `docs/research/` records prior

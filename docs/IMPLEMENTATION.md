@@ -10,13 +10,20 @@ plan is a research input; its HRW geographic handoff and TTL-only restart recove
 - H3 candidate buckets and exact-radius filtering, greedy and bounded dense batch policies.
 - Deterministic synthetic simulation, state/effect digests, ingress replay and bounded seed sweeps.
 - Two directed mutation demonstrations with expected checkers and clean controls.
+- Failure capture for step/check/finalization errors, checksummed immutable bundles, and exact
+  failure replay. Bounded subprocess reduction of directed operation groups, with repeat validation
+  and clean controls; legacy success traces remain readable.
 - Asyncio WebSocket server, bounded writer queues, a live synthetic city and offline replay viewer.
 - A single-process open-loop smoke generator retaining every intended rider operation.
 - A paired synthetic greedy/batch comparison and an isolated surge controller primitive.
 
 ## Next increments
 
-1. Replay failure bundles and automatic schedule minimization; expand the corpus from real faults.
+1. Extend the initial diagnostic implementation toward the full
+   [failure-artifact design](plans/failure-artifacts-and-minimization.md): spooled bounded capture,
+   scoped execution compatibility, generalized synthetic recipes, timeout/cancellation regression
+   cases and batch reduction remain. Current reduction is group-minimal for the directed cases;
+   it makes no event-level or global-minimality claim.
 2. Historical TLC manifest/fetch adapter and more realistic driver travel and progress models.
 3. Integrate and evaluate surge with explicit behavioural assumptions and held-out scenarios.
 4. Prometheus/HDR export, calibrated multi-process loading and repeated 10K-socket measurements.

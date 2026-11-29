@@ -35,12 +35,14 @@ def parser() -> argparse.ArgumentParser:
     sim.add_argument("--seconds", type=float, default=60)
     sim.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
     sim.add_argument("--out", default="artifacts/city.json")
+    sim.add_argument("--failure-dir", default="artifacts/failures")
     replay_cmd = commands.add_parser("replay", help="verify an ingress tape and final state digest")
     replay_cmd.add_argument("path")
     sweep = commands.add_parser("sweep", help="bounded deterministic correctness sweep")
     sweep.add_argument("--seeds", type=int, default=20)
     sweep.add_argument("--start", type=int, default=0)
     sweep.add_argument("--out", default="artifacts/sweep.json")
+    sweep.add_argument("--failure-dir", default="artifacts/failures")
     for name, help_text in [
         ("serve", "run the ephemeral WebSocket authority"),
         ("demo", "run a local live city and inspector"),
@@ -60,6 +62,12 @@ def parser() -> argparse.ArgumentParser:
     bench.add_argument("--out", default="artifacts/bench.json")
     bugs = commands.add_parser("bugs", help="demonstrate directed domain mutation detection")
     bugs.add_argument("--out", default="artifacts/bugs.json")
+    bugs.add_argument("--failure-dir", default="artifacts/failures")
+    minimize = commands.add_parser("minimize", help="reduce a directed failure recipe")
+    minimize.add_argument("path")
+    minimize.add_argument("--out", required=True)
+    minimize.add_argument("--max-runs", type=int, default=200)
+    minimize.add_argument("--max-seconds", type=float, default=60)
     compare = commands.add_parser("compare", help="paired synthetic greedy/batch experiment")
     compare.add_argument("--seeds", type=int, default=3)
     compare.add_argument("--out", default="artifacts/matching.json")
@@ -82,7 +90,24 @@ def main() -> None:
             write_json(args.out, result)
             print(json.dumps(brief(result), indent=2))
         elif args.command == "replay":
-            print(json.dumps(replay(json.loads(Path(args.path).read_text())), indent=2))
+            path = Path(args.path)
+            value = None if path.is_dir() else json.loads(path.read_text())
+            if value is None or value.get("schema_version") == 2:
+                from hexfare.sim.artifacts import replay_bundle
+
+                result = replay_bundle(path)
+            else:
+                result = replay(value)
+            print(json.dumps(result, indent=2))
+        elif args.command == "minimize":
+            from hexfare.sim.minimize import minimize
+
+            result = minimize(
+                args.path, args.out, max_runs=args.max_runs, max_seconds=args.max_seconds
+            )
+            print(json.dumps(result, indent=2))
+            if not result["one_minimal"]:
+                raise SystemExit(1)
         elif args.command == "sweep":
             if not 1 <= args.seeds <= 10_000:
                 raise ValueError("seed count must be between 1 and 10,000")
@@ -93,6 +118,15 @@ def main() -> None:
                 )
                 replay(result)
                 receipts.append(brief(result))
+                write_json(
+                    args.out,
+                    {
+                        "schema_version": 1,
+                        "status": "in_progress",
+                        "completed": len(receipts),
+                        "receipts": receipts,
+                    },
+                )
             result = {
                 "schema_version": 1,
                 "runs": len(receipts),
@@ -128,15 +162,47 @@ def main() -> None:
             write_json(args.out, result)
             print(json.dumps(result, indent=2))
         elif args.command == "bugs":
+            from hexfare.sim.artifacts import save_bundle
             from hexfare.sim.bugs import corpus
+            from hexfare.sim.recipe import directed, evaluate
 
             result = corpus()
+            for case in result["cases"]:
+                recipe = directed(case["id"])
+                execution = evaluate(recipe)
+                case["failure_bundle"] = str(save_bundle(args.failure_dir, execution, recipe))
             write_json(args.out, result)
             print(json.dumps(result, indent=2))
             if result["detected"] != result["required"]:
                 raise RuntimeError("a required mutation was not detected")
     except KeyboardInterrupt:
         pass
-    except (ValueError, RuntimeError, OSError, AssertionError) as exc:
+    except Exception as exc:
+        from hexfare.sim.world import CapturedFailure
+
+        if isinstance(exc, CapturedFailure):
+            from hexfare.sim.artifacts import captured_execution, save_bundle
+
+            try:
+                bundle = save_bundle(
+                    getattr(args, "failure_dir", "artifacts/failures"), captured_execution(exc)
+                )
+                print(f"FAIL {exc}\nReplay: hexfare replay {bundle}", file=sys.stderr)
+                if args.command == "sweep":
+                    write_json(
+                        args.out,
+                        {
+                            "schema_version": 1,
+                            "status": "failed",
+                            "attempted": len(receipts) + 1,
+                            "completed": len(receipts),
+                            "failed_seed": seed,
+                            "failure_bundle": str(bundle),
+                            "receipts": receipts,
+                        },
+                    )
+            except Exception as recording_error:
+                print(f"FAIL {exc}; artifact recording failed: {recording_error}", file=sys.stderr)
+            raise SystemExit(1) from exc
         print(f"hexfare: {exc}", file=sys.stderr)
-        raise SystemExit(1) from exc
+        raise SystemExit(2) from exc
