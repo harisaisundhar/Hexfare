@@ -183,4 +183,3 @@ This is a negative exploratory result; a bracketed capacity knee remains unestab
 
 Install `--extra research` for `hexfare phase2-experiments`; use `hexfare bench-multi --help`
 for synchronized live measurements. The runtime remains a single ephemeral authority.
-

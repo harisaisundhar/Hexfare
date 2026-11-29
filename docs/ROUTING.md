@@ -140,4 +140,3 @@ map matching remain extensions. This model is not navigation guidance.
 Access restrictions and barriers still apply. The receipt distinguishes requested bounds from
 the geometry envelope; neither envelope nor a larger graph guarantees connectivity. Use the
 same graph for fitting and independent-date evaluation; profile fingerprints cannot be mixed.
-
