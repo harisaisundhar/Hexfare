@@ -1,5 +1,45 @@
 # Phase 2 implementation and measurement ledger
 
+## Active capacity closure
+
+The subsequent instruction requires finishing the stronger capacity gate. The earlier functional
+closeout below is historical evidence, not completion of this remaining gate. Acceptance now
+requires a valid passing rate and a higher valid failing rate with the same 10K-driver protocol,
+retained worker evidence, a plotted bracket, and an independent confirmation run. Invalid
+generators and a first-rate failure cannot establish a bracket.
+
+Investigation found three avoidable costs: full-radius enumeration for greedy selection, resolving
+wire type annotations for every GPS frame, and creating a separate timeout task for every client
+send. Greedy search now visits occupied cells by a conservative spherical lower bound and stops
+only after rounded-cost ties are impossible; road-cost and batch paths retain full enumeration.
+The wire schema is cached while strict field/type validation remains. Sends use an asynchronous
+timeout scope when the write buffer can block; whole-frame sends safely below the high-water
+mark avoid allocating a timeout timer for each GPS tick. The actor yields after 64 transitions
+to let network writers drain while preserving FIFO mutation order. Oracle tests compare nearest selection against the complete exact-distance query,
+including eligibility, movement, removal, zero radius and coarse rounding ties.
+
+Tail measurements also expose GC and redundant transport heartbeat overhead. Dedicated benchmark
+processes can explicitly freeze their long-lived warmup state, as the original build plan proposed.
+This requires a fresh owned authority per rate. Server and worker receipts declare the GC policy,
+frozen object count and freeze acknowledgement. Collection remains enabled for newly allocated
+objects; freezing is undone during cleanup or reclaimed when the bounded process exits. Normal
+serving does not freeze client state. Benchmark transport pings are disabled on both ends because
+the measured application GPS/Pong cadence already provides liveness. Normal serving retains its
+transport heartbeat policy. The runtime choice is explicit: asyncio or optional uvloop.
+
+Measurement controls now include a 500-connections/s fleet ramp, globally interleaved driver
+positions/ping phases and rider arrivals, ten seconds of warmup, and a common fixed six-second
+observation drain. No worker closes its fleet while another is still inside that observation
+window. Driver lag/RTT histograms merge count-weighted samples at one-microsecond ceiling
+resolution; percentiles are not averaged across workers. Server run IDs, epochs and execution
+fingerprints are checked. Results retain all intended requests, p99.9, and cumulative host
+ingress/GPS/offer-write/GC telemetry with peak RSS where supported. Bounded rider scheduling spin
+is optional and declared in receipts. A bracket is never inferred from generator failure.
+
+Final measurements and verification are pending below; this section will be closed only on the
+required evidence. The original distributed-shard scope remains explicitly deferred by the
+single-authority design decision.
+
 29 November 2026. Continues the single-authority architecture in the lab and routing plans.
 Distributed sharding, peer handoff and durable recovery remain a separate release; the original
 two-shard exit criterion does not describe this implementation.

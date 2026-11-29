@@ -1,5 +1,6 @@
 .context/
 .venv/
+.venv-perf/
 .cache/
 __pycache__/
 *.py[cod]

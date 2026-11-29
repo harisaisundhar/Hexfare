@@ -10,6 +10,16 @@ Each new connection first receives:
 {"type":"Hello","schema_version":1,"run_id":"server-generated","ephemeral":true}
 ```
 
+`Hello` also supplies the authority's `environment` fingerprint and matching `policy`. Load
+workers retain these separately from their own runtime metadata and reject a changed authority
+during fleet setup. `Pong` echoes the ping `seq` and the server's `applied_seq`; benchmark RTT
+samples count only acknowledged applied sequences. These additive fields preserve version 1.
+
+Dedicated benchmark processes disable transport keepalive pings because they exercise the
+application GPS/Pong cadence directly. Normal serving retains transport keepalives. Warmup
+freezing is available only through the local managed benchmark process lifecycle; there is no
+wire command that changes GC policy.
+
 Every command echoes that run ID and uses this envelope:
 
 ```json

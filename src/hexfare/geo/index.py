@@ -67,3 +67,34 @@ class SpatialIndex:
                 if d <= radius_m:
                     result.append((round(d * 1000), identity))
         return sorted(result)
+
+    def nearest(self, lat, lon, radius_m, *, eligible, bucket_mm=1):
+        """Exact nearest eligible point under round(distance_mm / bucket_mm).
+
+        Visit occupied cells by spherical lower bound. Stop only when even a rounding
+        tie is impossible. This preserves the dispatch cost/identity tie break without
+        computing and sorting every point in a dense query radius.
+        """
+        if not isfinite(bucket_mm) or bucket_mm <= 0:
+            raise ValueError("distance bucket must be positive and finite")
+        cells = sorted(
+            (max(0, distance_m(lat, lon, c_lat, c_lon) - bound), cell)
+            for cell, (c_lat, c_lon, bound) in self.geometry.items()
+        )
+        best = None
+        best_distance = radius_m
+        for lower, cell in cells:
+            if lower > radius_m or lower > best_distance + (bucket_mm + 1) / 1000:
+                break
+            for identity in self.cells[cell]:
+                if not eligible(identity):
+                    continue
+                p_lat, p_lon, _ = self.positions[identity]
+                distance = distance_m(lat, lon, p_lat, p_lon)
+                if distance > radius_m:
+                    continue
+                mm = round(distance * 1000)
+                candidate = (round(mm / bucket_mm), identity, mm)
+                if best is None or candidate < best:
+                    best, best_distance = candidate, distance
+        return (best[2], best[1]) if best is not None else None

@@ -6,9 +6,10 @@ websockets: BSD-3-Clause (https://github.com/python-websockets/websockets)
 NumPy and SciPy: BSD-3-Clause and their distribution's bundled-library notices.
 uvloop (optional): MIT / Apache-2.0 (https://github.com/MagicStack/uvloop)
 
-The viewer uses no external map tiles and ships no historical trip data. examples/trips.csv is
-hand-authored illustrative input covered by this project's license. Optional historical downloads
-come from NYC TLC / NYC Open Data and retain their source receipts and attribution locally:
+The viewer uses no external map tiles. examples/trips.csv is hand-authored illustrative input
+covered by this project's license. The normalized historical samples under results/phase2 come
+from NYC TLC / NYC Open Data; their source receipts and attribution are embedded in the datasets.
+Additional downloads retain their receipts locally:
 https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page
 https://data.cityofnewyork.us/resource/2yzn-sicd.csv
 The existing research directory cites third-party papers and projects; citations do not
@@ -17,7 +18,9 @@ mean their implementations, data or findings are included or reproduced by this 
 Engineering influences: SeedKV's shared-core/replay discipline, FoundationDB simulation,
 TigerBeetle's invariant checks, H3 spatial indexing, and SciPy assignment methods.
 
-Optional OSM road extracts and derived graphs are not bundled. They retain OpenStreetMap
-contributors' attribution and ODbL-1.0 notices: https://www.openstreetmap.org/copyright
+The derived graph at results/phase2/road-graph.json is an OpenStreetMap-derived database with
+OpenStreetMap contributors' attribution and ODbL-1.0 notices embedded in its source metadata:
+https://www.openstreetmap.org/copyright
+Raw OSM extracts are not bundled. Additional local extracts retain the same source notices.
 examples/roads.osm and examples/road-trips.csv are hand-authored MIT fixtures, not OSM downloads
 or measured travel-time observations. The road inspector displays the selected data attribution.

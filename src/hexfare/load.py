@@ -5,6 +5,7 @@ It measures real sockets, intended-time responses, and generator lateness.
 """
 
 import asyncio
+import gc
 import json
 import platform
 import time
@@ -22,11 +23,12 @@ from hexfare.sim.world import keyed
 def percentiles(values):
     ordered = sorted(values)
     if not ordered:
-        return {"count": 0, "p50": None, "p99": None, "max": None}
+        return {"count": 0, "p50": None, "p99": None, "p999": None, "max": None}
     return {
         "count": len(ordered),
         "p50": ordered[(len(ordered) - 1) // 2],
         "p99": ordered[min(len(ordered) - 1, int(len(ordered) * 0.99))],
+        "p999": ordered[min(len(ordered) - 1, int(len(ordered) * 0.999))],
         "max": ordered[-1],
     }
 
@@ -48,22 +50,44 @@ class Client:
         self.ping_rtt_us = []
 
     @classmethod
-    async def connect(cls, url, identity, **kwargs):
+    async def connect(cls, url, identity, *, transport_pings=True, **kwargs):
         from websockets.asyncio.client import connect
 
         socket = await connect(
-            url, compression=None, max_size=16_384, proxy=None, open_timeout=5, close_timeout=2
+            url,
+            compression=None,
+            max_size=16_384,
+            proxy=None,
+            open_timeout=5,
+            close_timeout=2,
+            ping_interval=20 if transport_pings else None,
         )
-        hello = json.loads(await asyncio.wait_for(socket.recv(), timeout=5))
-        return cls(socket, hello["run_id"], identity, **kwargs)
+        try:
+            hello = json.loads(await asyncio.wait_for(socket.recv(), timeout=5))
+            client = cls(socket, hello["run_id"], identity, **kwargs)
+            client.server_environment = hello.get("environment")
+            client.server_policy = hello.get("policy")
+            return client
+        except BaseException:
+            await socket.close()
+            raise
 
     async def send(self, event):
-        await asyncio.wait_for(
-            self.socket.send(
-                json.dumps({"schema_version": 1, "run_id": self.run_id, **encode_event(event)})
-            ),
-            timeout=2,
-        )
+        payload = json.dumps({"schema_version": 1, "run_id": self.run_id, **encode_event(event)})
+        transport = self.socket.transport
+        _, high = transport.get_write_buffer_limits()
+        # These clients send whole ASCII JSON frames. Below the high-water mark,
+        # websockets' drain completes immediately; avoid a timeout timer per GPS tick.
+        # Include the maximum frame header and mask in the conservative size check.
+        if (
+            self.socket.state.name == "OPEN"
+            and not transport.is_closing()
+            and transport.get_write_buffer_size() + len(payload) + 14 < high
+        ):
+            await self.socket.send(payload)
+        else:
+            async with asyncio.timeout(2):
+                await self.socket.send(payload)
 
     def spawn(self, coroutine):
         task = asyncio.create_task(coroutine)
@@ -125,15 +149,34 @@ class Client:
             await self.reader
 
 
-async def fleet(url, count, *, pickup, namespace="demo", keepalive=False):
+async def fleet(
+    url,
+    count,
+    *,
+    pickup,
+    namespace="demo",
+    keepalive=False,
+    stride=1,
+    offset=0,
+    transport_pings=True,
+    ramp_per_s=None,
+):
     clients = []
+    ramp_epoch = time.perf_counter_ns()
     try:
         for index in range(count):
+            if ramp_per_s:
+                await asyncio.sleep(
+                    max(0, (ramp_epoch + index * 1e9 / ramp_per_s - time.perf_counter_ns()) / 1e9)
+                )
             identity = f"{namespace}:d{index:05}"
-            client = await Client.connect(url, identity, driver=True, trip_s=8, pickup=pickup)
+            client = await Client.connect(
+                url, identity, driver=True, trip_s=8, pickup=pickup, transport_pings=transport_pings
+            )
             clients.append(client)
-            lat = 40.755 + (keyed(42, index, "lat") - 0.5) * 0.02
-            lon = -73.985 + (keyed(42, index, "lon") - 0.5) * 0.012
+            global_index = index * stride + offset
+            lat = 40.755 + (keyed(42, global_index, "lat") - 0.5) * 0.02
+            lon = -73.985 + (keyed(42, global_index, "lon") - 0.5) * 0.012
             await client.send(Register(identity, lat, lon))
             await asyncio.wait_for(client.registered.wait(), timeout=5)
             client.position = lat, lon
@@ -145,20 +188,51 @@ async def fleet(url, count, *, pickup, namespace="demo", keepalive=False):
         raise
 
 
-async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, worker=0, workers=1):
+async def benchmark(
+    url,
+    drivers=100,
+    rate=10,
+    seconds=10,
+    *,
+    barrier=None,
+    worker=0,
+    workers=1,
+    spin_us=0,
+    total_drivers=None,
+    freeze_warmup=False,
+):
     if not (1 <= drivers <= 20_000 and 0 < rate <= 2000 and 0 < seconds <= 3600):
         raise ValueError("invalid load dimensions")
     if rate * seconds > 100_000:
         raise ValueError("smoke benchmark operation limit is 100,000")
     namespace = uuid.uuid4().hex[:12]
-    clients = await fleet(url, drivers, pickup=False, namespace=namespace, keepalive=bool(barrier))
+    if freeze_warmup and (not barrier or gc.get_freeze_count()):
+        raise ValueError("warmup freezing requires a dedicated worker without pre-frozen state")
+    clients = await fleet(
+        url,
+        drivers,
+        pickup=False,
+        namespace=namespace,
+        keepalive=bool(barrier),
+        stride=workers,
+        offset=worker,
+        transport_pings=False,
+        ramp_per_s=500 / workers,
+    )
     rider = None
     jobs = []
     operations = []
+    frozen = 0
     try:
         rider_id = f"{namespace}:rider"
-        rider = await Client.connect(url, rider_id)
+        rider = await Client.connect(url, rider_id, transport_pings=False)
+        if any(c.run_id != rider.run_id for c in clients):
+            raise ValueError("authority restarted during fleet setup")
         if barrier:
+            if freeze_warmup:
+                gc.collect()
+                gc.freeze()
+                frozen = gc.get_freeze_count()
             Path(f"{barrier}.{worker}.ready").touch()
             deadline = time.monotonic() + 180
             while not Path(barrier).exists():
@@ -166,6 +240,7 @@ async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, work
                     raise TimeoutError("benchmark start barrier timed out")
                 await asyncio.sleep(0.02)
             epoch = int(Path(barrier).read_text())
+            await asyncio.sleep(max(0, (epoch - time.perf_counter_ns() - 500_000_000) / 1e9))
             for c in clients:
                 for task in tuple(c.tasks):
                     task.cancel()
@@ -177,7 +252,10 @@ async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, work
         else:
             epoch = time.perf_counter_ns() + 100_000_000
         stop = epoch + int(seconds * 1e9)
-        starts = [epoch + i * 1_000_000_000 // drivers for i in range(drivers)]
+        total_drivers = total_drivers or drivers * workers
+        starts = [
+            epoch + (i * workers + worker) * 1_000_000_000 // total_drivers for i in range(drivers)
+        ]
         expected_pings = sum(max(0, ceil((stop - start) / 1e9)) for start in starts)
         jobs = [
             asyncio.create_task(c.pings(*c.position, stop, start_ns=start))
@@ -193,7 +271,9 @@ async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, work
         ]
         for operation in operations:
             intended = operation["intended_ns"]
-            await asyncio.sleep(max(0, (intended - time.perf_counter_ns()) / 1e9))
+            await asyncio.sleep(max(0, (intended - time.perf_counter_ns() - spin_us * 1000) / 1e9))
+            while spin_us and time.perf_counter_ns() < intended:
+                pass
             actual = time.perf_counter_ns()
             identity = operation["request_id"]
             operation.update(attempt_ns=actual, status="pending")
@@ -204,7 +284,7 @@ async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, work
                 operation["status"] = "failed"
                 break
         # Fixed bounded drain; success-only response samples are never the denominator.
-        deadline = time.perf_counter_ns() + 6_000_000_000
+        deadline = stop + 6_000_000_000
         attempted_requests = sum("attempt_ns" in o for o in operations)
         while len(rider.results) < attempted_requests and time.perf_counter_ns() < deadline:
             await asyncio.sleep(0.01)
@@ -216,12 +296,18 @@ async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, work
             generator_failed = any(isinstance(result, BaseException) for result in ping_results)
         except TimeoutError:
             generator_failed = True
+        # Include acknowledgements for the final measured ticks without extending arrivals.
+        ack_deadline = time.perf_counter_ns() + 2_000_000_000
+        while any(c.pending_pings for c in clients) and time.perf_counter_ns() < ack_deadline:
+            await asyncio.sleep(0.01)
+        # All workers finish observing before any closes its fleet or builds a report.
+        await asyncio.sleep(max(0, (deadline - time.perf_counter_ns()) / 1e9))
         generator_failed |= any(c.reader.done() for c in clients) or rider.reader.done()
         attempted_pings = sum(c.ping_attempts for c in clients)
         failed_pings = sum(c.ping_failures for c in clients)
         for operation in operations:
             outcome = rider.results.get(operation["request_id"])
-            if outcome:
+            if outcome and outcome[0] <= deadline:
                 done, data = outcome
                 operation.update(
                     terminal_ns=done,
@@ -260,6 +346,24 @@ async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, work
             "kind": "single_process_loopback_smoke",
             "environment": provenance(),
             "run_id": rider.run_id,
+            "server_environment": rider.server_environment,
+            "server_policy": rider.server_policy,
+            "worker": worker,
+            "spin_us": spin_us,
+            "connection_ramp_per_s": 500 / workers,
+            "gc_mode": "freeze_warmup" if freeze_warmup else "default",
+            "transport_ping_interval": None,
+            "frozen_objects": frozen,
+            "observation_deadline_ns": deadline,
+            "event_loop": type(asyncio.get_running_loop()).__module__,
+            "workers": workers,
+            "epoch_ns": epoch,
+            "driver_schedule_lag_histogram_us": dict(
+                Counter(ceil(v) for c in clients for v in c.lag_us)
+            ),
+            "driver_send_to_ack_histogram_us": dict(
+                Counter(ceil(v) for c in clients for v in c.ping_rtt_us)
+            ),
             "namespace": namespace,
             "driver_ticks": {
                 "intended": expected_pings,
@@ -292,10 +396,13 @@ async def benchmark(url, drivers=100, rate=10, seconds=10, *, barrier=None, work
             "matching_gate_passed": generator_valid
             and bool(total)
             and counts["successful"] / total >= 0.99
-            and on_time / total >= 0.99,
+            and on_time / total >= 0.99
+            and percentiles(latency)["p99"] <= 50000,
             "operations": operations,
         }
     finally:
+        if frozen:
+            gc.unfreeze()
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)

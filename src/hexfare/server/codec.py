@@ -1,9 +1,16 @@
 import json
 import math
 from dataclasses import fields
+from functools import lru_cache
 from typing import get_type_hints
 
 from hexfare.core.events import CLIENT_TYPES, decode_event
+
+
+@lru_cache(maxsize=len(CLIENT_TYPES))
+def _schema(event_type):
+    hints = get_type_hints(event_type)
+    return tuple((field.name, hints[field.name]) for field in fields(event_type))
 
 
 def decode_client(raw: str | bytes, run_id: str):
@@ -21,15 +28,14 @@ def decode_client(raw: str | bytes, run_id: str):
         event = decode_event(value)
     except (TypeError, KeyError) as exc:
         raise ValueError("command has missing or unknown fields") from exc
-    hints = get_type_hints(type(event))
-    for field in fields(event):
-        item, expected = getattr(event, field.name), hints[field.name]
+    for name, expected in _schema(type(event)):
+        item = getattr(event, name)
         if expected is float:
             valid = type(item) in {int, float} and math.isfinite(item)
         else:
             valid = type(item) is expected
         if not valid:
-            raise ValueError(f"invalid type for {field.name}")
+            raise ValueError(f"invalid type for {name}")
         if isinstance(item, str) and not 1 <= len(item) <= 128:
-            raise ValueError(f"invalid length for {field.name}")
+            raise ValueError(f"invalid length for {name}")
     return event

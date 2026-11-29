@@ -1,18 +1,22 @@
 """One ingress consumer. Network writers never run inside domain transitions."""
 
 import asyncio
+import gc
 import json
 import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from hexfare.core.dispatch import Dispatcher
 from hexfare.core.effects import Schedule, Send, Solve
-from hexfare.core.events import BatchFailed, Cancel, Disconnect, Register, Ride, Timer
+from hexfare.core.events import BatchFailed, Cancel, Disconnect, Ping, Register, Ride, Timer
+from hexfare.provenance import provenance
 from hexfare.server.codec import decode_client
 from hexfare.server.viewer import viewer_server
 from hexfare.solver import solve
+from hexfare.storage import write_json
 from hexfare.telemetry import Histogram
 
 
@@ -41,6 +45,17 @@ class Host:
         self.handles: set = set()
         self.ingress_wait = Histogram()
         self.transition_time = Histogram()
+        self.gps_ingest = Histogram()
+        self.ride_to_offer = Histogram()
+        self.request_started = {}
+        self.environment = provenance()
+        try:
+            self.environment["event_loop"] = type(asyncio.get_running_loop()).__module__
+        except RuntimeError:
+            self.environment["event_loop"] = None
+        self.environment["gc_threshold"] = gc.get_threshold()
+        self.environment["gc_enabled"] = gc.isenabled()
+        self.gc_pause = Histogram()
 
     def metrics(self):
         values = {
@@ -51,6 +66,17 @@ class Host:
             "drivers": ("gauge", len(self.actor.drivers)),
             "requests_retained": ("gauge", len(self.actor.requests)),
         }
+        try:
+            import resource
+            import sys
+
+            values["peak_rss_bytes"] = (
+                "gauge",
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+                * (1 if sys.platform == "darwin" else 1024),
+            )
+        except ImportError:
+            pass
         lines = [
             f"# TYPE hexfare_{name} {kind}\nhexfare_{name} {value}"
             for name, (kind, value) in values.items()
@@ -58,6 +84,9 @@ class Host:
         lines += [
             self.ingress_wait.prometheus("hexfare_ingress_wait_seconds"),
             self.transition_time.prometheus("hexfare_transition_seconds"),
+            self.gps_ingest.prometheus("hexfare_gps_ingest_seconds"),
+            self.ride_to_offer.prometheus("hexfare_ride_to_offer_seconds"),
+            self.gc_pause.prometheus("hexfare_gc_pause_seconds"),
         ]
         return "\n".join(lines) + "\n"
 
@@ -70,7 +99,7 @@ class Host:
         task.add_done_callback(self.tasks.discard)
         return task
 
-    def enqueue_send(self, conn: Connection, payload, *, coalesce=False):
+    def enqueue_send(self, conn: Connection, payload, *, coalesce=False, decoded_ns=None):
         if conn.outbox.full():
             if coalesce:
                 # Observers receive only snapshots, so old frames can be discarded.
@@ -79,25 +108,34 @@ class Host:
                 self.outbox_disconnects += 1
                 self.spawn(conn.socket.close(code=1013, reason="slow consumer"))
                 return
-        conn.outbox.put_nowait(payload)
+        conn.outbox.put_nowait((payload, decoded_ns))
 
     async def writer(self, conn):
         while True:
-            payload = await conn.outbox.get()
+            payload, decoded_ns = await conn.outbox.get()
             await conn.socket.send(json.dumps(payload, separators=(",", ":")))
+            if decoded_ns is not None:
+                self.ride_to_offer.observe((time.monotonic_ns() - decoded_ns) / 1e9)
 
-    async def submit(self, event, conn=None):
+    async def submit(self, event, conn=None, *, decoded_ns=None):
         future = asyncio.get_running_loop().create_future()
-        await self.ingress.put((event, conn, future, time.monotonic_ns()))
+        await self.ingress.put((event, conn, future, time.monotonic_ns(), decoded_ns))
         await future
 
     async def consume(self):
+        processed = 0
         while True:
-            event, conn, future, enqueued_ns = await self.ingress.get()
+            event, conn, future, enqueued_ns, decoded_ns = await self.ingress.get()
             started_ns = time.monotonic_ns()
             self.ingress_wait.observe((started_ns - enqueued_ns) / 1_000_000_000)
             try:
                 effects = self.actor.step(event, self.now_us())
+                if (
+                    isinstance(event, Ride)
+                    and decoded_ns is not None
+                    and event.request_id in self.actor.requests
+                ):
+                    self.request_started.setdefault(event.request_id, decoded_ns)
                 if conn is not None and isinstance(event, Register):
                     key = ("driver", event.driver_id)
                     old = self.routes.get(key)
@@ -114,7 +152,18 @@ class Host:
                     if isinstance(effect, Send):
                         target = self.routes.get((effect.audience, effect.actor_id))
                         if target:
-                            self.enqueue_send(target, {"type": effect.kind, "data": effect.data})
+                            self.enqueue_send(
+                                target,
+                                {"type": effect.kind, "data": effect.data},
+                                decoded_ns=self.request_started.get(effect.data["request_id"])
+                                if effect.kind == "Offer"
+                                else None,
+                            )
+                        if effect.kind == "Result" and effect.data.get("status") not in {
+                            "searching",
+                            "offered",
+                        }:
+                            self.request_started.pop(effect.data.get("request_id"), None)
                     elif isinstance(effect, Schedule):
                         self._timer(effect)
                     elif isinstance(effect, Solve):
@@ -129,7 +178,13 @@ class Host:
                     future.set_exception(exc)
                 raise
             finally:
+                if isinstance(event, Ping) and decoded_ns is not None:
+                    self.gps_ingest.observe((time.monotonic_ns() - decoded_ns) / 1e9)
                 self.transition_time.observe((time.monotonic_ns() - started_ns) / 1_000_000_000)
+            processed += 1
+            if processed % 64 == 0:
+                # Keep FIFO mutation serialized while letting network writers drain.
+                await asyncio.sleep(0)
 
     def _timer(self, effect):
         loop = asyncio.get_running_loop()
@@ -174,10 +229,19 @@ class Host:
         self.connections.add(conn)
         writer = self.spawn(self.writer(conn))
         self.enqueue_send(
-            conn, {"type": "Hello", "schema_version": 1, "run_id": self.run_id, "ephemeral": True}
+            conn,
+            {
+                "type": "Hello",
+                "schema_version": 1,
+                "run_id": self.run_id,
+                "ephemeral": True,
+                "environment": self.environment,
+                "policy": self.actor.config.policy,
+            },
         )
         try:
             async for raw in socket:
+                decoded_ns = time.monotonic_ns()
                 try:
                     value = json.loads(raw)
                     if (
@@ -206,7 +270,7 @@ class Host:
                         or conn.session != event.session
                     ):
                         raise ValueError("connection driver/session mismatch")
-                    await self.submit(event, conn)
+                    await self.submit(event, conn, decoded_ns=decoded_ns)
                 except (ValueError, TypeError, KeyError) as exc:
                     self.enqueue_send(conn, {"type": "Error", "data": {"code": str(exc)}})
         finally:
@@ -233,7 +297,15 @@ class Host:
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
 
-async def run(port=8787, http_port=8788, demo_drivers=0, policy="greedy"):
+async def run(
+    port=8787,
+    http_port=8788,
+    demo_drivers=0,
+    policy="greedy",
+    *,
+    benchmark_control=None,
+    benchmark_mode=False,
+):
     try:
         from websockets.asyncio.server import serve
     except ImportError as exc:
@@ -241,7 +313,37 @@ async def run(port=8787, http_port=8788, demo_drivers=0, policy="greedy"):
     from hexfare.core.model import Config
 
     host = Host(Dispatcher(Config(policy=policy)))
+    host.environment["gc_mode"] = "freeze_warmup" if benchmark_control else "default"
+    host.environment["transport_ping_interval"] = None if benchmark_mode else 20
+    gc_started = {}
+    frozen = False
+
+    async def freeze_at_barrier():
+        nonlocal frozen
+        control = Path(benchmark_control)
+        while not control.exists():
+            await asyncio.sleep(0.05)
+        gc.collect()
+        gc.freeze()
+        frozen = True
+        write_json(
+            control.with_suffix(".ready"),
+            {
+                "run_id": host.run_id,
+                "frozen_objects": gc.get_freeze_count(),
+                "environment": host.environment,
+            },
+        )
+
+    def observe_gc(phase, info):
+        generation = info["generation"]
+        if phase == "start":
+            gc_started[generation] = time.monotonic_ns()
+        elif generation in gc_started:
+            host.gc_pause.observe((time.monotonic_ns() - gc_started.pop(generation)) / 1e9)
+
     http = viewer_server(http_port, ws_port=port, metrics_provider=host.metrics)
+    gc.callbacks.append(observe_gc)
     consumer = host.spawn(host.consume())
     host.spawn(host.feed())
     try:
@@ -252,6 +354,7 @@ async def run(port=8787, http_port=8788, demo_drivers=0, policy="greedy"):
             compression=None,
             max_size=16_384,
             max_queue=16,
+            ping_interval=None if benchmark_mode else 20,
             origins=[None, f"http://127.0.0.1:{http_port}", f"http://localhost:{http_port}"],
         ):
             print(
@@ -264,10 +367,15 @@ async def run(port=8787, http_port=8788, demo_drivers=0, policy="greedy"):
                 from hexfare.load import demo
 
                 host.spawn(demo(f"ws://127.0.0.1:{port}", demo_drivers))
+            if benchmark_control:
+                host.spawn(freeze_at_barrier())
             # Unexpected actor failures terminate the host rather than leaving
             # connections waiting forever for a dead consumer.
             await asyncio.shield(consumer)
     finally:
+        if frozen:
+            gc.unfreeze()
+        gc.callbacks.remove(observe_gc)
         await host.close()
         http.shutdown()
         http.server_close()

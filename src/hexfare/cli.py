@@ -85,6 +85,7 @@ def parser() -> argparse.ArgumentParser:
         cmd.add_argument("--http-port", type=int, default=8788)
         cmd.add_argument("--drivers", type=int, default=60)
         cmd.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
+        cmd.add_argument("--event-loop", choices=["asyncio", "uvloop"], default="asyncio")
     view = commands.add_parser("view", help="inspect a simulation replay in the browser")
     view.add_argument("path")
     view.add_argument("--port", type=int, default=8788)
@@ -103,11 +104,30 @@ def parser() -> argparse.ArgumentParser:
         "--rates", type=float, nargs="+", default=[25, 50, 100, 200, 300, 400, 500, 750, 1000]
     )
     multi.add_argument("--out", required=True)
+    multi.add_argument("--event-loop", choices=["asyncio", "uvloop"], default="asyncio")
+    multi.add_argument(
+        "--manage-server", action="store_true", help="fresh local authority per rate"
+    )
+    multi.add_argument("--http-port", type=int, help="metrics port; required with --manage-server")
+    multi.add_argument("--warmup-seconds", type=float, default=10)
+    multi.add_argument(
+        "--freeze-warmup",
+        action="store_true",
+        help="freeze long-lived warmup state in dedicated processes",
+    )
+    multi.add_argument(
+        "--spin-us", type=int, default=0, help="bounded final rider scheduling spin [0,2000]"
+    )
     phase2 = commands.add_parser(
         "phase2-experiments", help="matching, synthetic spike and index reports"
     )
     phase2.add_argument("--dataset", required=True)
     phase2.add_argument("--out", required=True)
+    bench_report = commands.add_parser(
+        "bench-report", help="export checksummed capacity evidence and plot"
+    )
+    bench_report.add_argument("path")
+    bench_report.add_argument("--out", required=True)
     bugs = commands.add_parser("bugs", help="demonstrate directed domain mutation detection")
     bugs.add_argument("--out", default="artifacts/bugs.json")
     bugs.add_argument("--failure-dir", default="artifacts/failures")
@@ -211,6 +231,11 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     try:
+        if args.command == "bench-report":
+            from hexfare.benchmark_report import export
+
+            print(json.dumps(export(args.path, args.out), indent=2))
+            return
         if args.command == "bench-multi":
             from hexfare.benchmark import multiprocess
 
@@ -223,6 +248,12 @@ def main() -> None:
                         rates=args.rates,
                         seconds=args.seconds,
                         workers=args.workers,
+                        event_loop=args.event_loop,
+                        manage_server=args.manage_server,
+                        http_port=args.http_port,
+                        spin_us=args.spin_us,
+                        warmup_seconds=args.warmup_seconds,
+                        freeze_warmup=args.freeze_warmup,
                     ),
                     indent=2,
                 )
@@ -449,15 +480,17 @@ def main() -> None:
             write_json(args.out, result)
             print(json.dumps({k: v for k, v in result.items() if k != "receipts"}, indent=2))
         elif args.command in {"serve", "demo"}:
+            from hexfare.runtime import run as run_async
             from hexfare.server.host import run
 
-            asyncio.run(
+            run_async(
                 run(
                     args.port,
                     args.http_port,
                     demo_drivers=args.drivers if args.command == "demo" else 0,
                     policy=args.policy,
-                )
+                ),
+                args.event_loop,
             )
         elif args.command == "view":
             from hexfare.server.viewer import serve_replay

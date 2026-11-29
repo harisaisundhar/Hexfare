@@ -193,7 +193,22 @@ class Dispatcher:
         if self.now_us >= req.deadline_us:
             self._finish(req, "deadline_exceeded")
             return
-        candidates = self._candidates(req)
+        if self.routing is None:
+            nearest = self.index.nearest(
+                req.lat,
+                req.lon,
+                self.config.radius_m,
+                eligible=lambda identity: (
+                    identity not in req.attempted
+                    and self.now_us - self.drivers[identity].seen_us <= self.config.freshness_us
+                ),
+                bucket_mm=self.config.speed_mps,
+            )
+            candidates = (
+                [] if nearest is None else [(round(nearest[0] / self.config.speed_mps), nearest[1])]
+            )
+        else:
+            candidates = self._candidates(req)
         if not candidates:
             self._finish(req, "no_supply")
             return

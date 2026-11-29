@@ -31,7 +31,7 @@ def provenance() -> dict:
             if name.startswith(("core/", "geo/", "routing/")) or name in execution_modules:
                 execution.update(name.encode() + b"\0" + content)
     dependencies = {}
-    for name in ("hexfare", "h3", "scipy", "numpy", "websockets"):
+    for name in ("hexfare", "h3", "scipy", "numpy", "websockets", "uvloop"):
         try:
             dependencies[name] = version(name)
         except PackageNotFoundError:
