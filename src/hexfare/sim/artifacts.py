@@ -8,10 +8,12 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
+from hexfare.core.effects import Solve
 from hexfare.core.events import decode_event
 from hexfare.provenance import provenance
 from hexfare.sim.checks import Violation
 from hexfare.sim.recipe import actor_for, fingerprint
+from hexfare.sim.trace import FileTrace, encoded_rows
 from hexfare.sim.world import CapturedFailure, Recorder, canonical
 
 FILES = ("recipe.json", "trace.jsonl", "failure.json")
@@ -29,37 +31,46 @@ def _sync_directory(path):
 def save_bundle(root, execution, recipe=None, *, reduction=None):
     if not execution.get("failure"):
         raise ValueError("only failing executions can be saved as failure bundles")
+    recipe = recipe if recipe is not None else execution.get("recipe")
+    complete = not execution.get("capture_error")
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=".partial-", dir=root))
-    target = root / f"failure-{uuid.uuid4().hex}"
+    target = root / f"{'failure' if complete else 'incomplete'}-{uuid.uuid4().hex}"
     values = {
         "recipe.json": canonical(recipe),
         "failure.json": canonical(execution["failure"]),
-        "trace.jsonl": b"".join(canonical(row) + b"\n" for row in execution["tape"]),
     }
     if reduction is not None:
         values["reduction.json"] = canonical(reduction)
+    if not complete:
+        values["capture_error.json"] = canonical(execution["capture_error"])
     try:
         hashes = {}
-        for name, data in values.items():
-            if len(data) > MAX_BYTES:
-                raise ValueError("failure bundle exceeds diagnostic file limit")
+        for name in [*values, "trace.jsonl"]:
+            chunks = encoded_rows(execution["tape"]) if name == "trace.jsonl" else [values[name]]
+            digest, size = hashlib.sha256(), 0
             with (temporary / name).open("xb") as stream:
-                stream.write(data)
+                for chunk in chunks:
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise ValueError("failure bundle exceeds diagnostic file limit")
+                    stream.write(chunk)
+                    digest.update(chunk)
                 stream.flush()
                 os.fsync(stream.fileno())
-            hashes[name] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+            hashes[name] = {"sha256": digest.hexdigest(), "bytes": size}
         manifest = {
             "schema_version": 2,
             "artifact_kind": "failure",
-            "complete": True,
+            "complete": complete,
             "environment": provenance(),
             "files": hashes,
             "fingerprint": fingerprint(execution["failure"]),
             "trace_hash": execution["trace_hash"],
             "config": recipe["config"] if recipe else execution.get("config", {}),
             "mutation_id": recipe["mutation_id"] if recipe else None,
+            "trace_limits": execution.get("trace_limits", {}),
         }
         with (temporary / "manifest.json").open("xb") as stream:
             stream.write(canonical(manifest))
@@ -94,24 +105,24 @@ def load_bundle(path):
         file = root / name
         if file.is_symlink() or file.stat().st_size > MAX_BYTES:
             raise ValueError("invalid bundle file")
-        content = file.read_bytes()
-        if (
-            len(content) != expected["bytes"]
-            or hashlib.sha256(content).hexdigest() != expected["sha256"]
-        ):
+        digest, size = hashlib.sha256(), 0
+        with file.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    raise ValueError("invalid bundle file")
+                digest.update(chunk)
+        if size != expected["bytes"] or digest.hexdigest() != expected["sha256"]:
             raise ValueError(f"checksum mismatch: {name}")
         data[name] = (
-            [json.loads(line) for line in content.splitlines()]
-            if name.endswith(".jsonl")
-            else json.loads(content)
+            FileTrace(file, expected) if name.endswith(".jsonl") else json.loads(file.read_bytes())
         )
     if fingerprint(data["failure.json"]) != manifest["fingerprint"]:
         raise ValueError("manifest and failure descriptor disagree")
     return manifest, data
 
 
-def replay_bundle(path):
-    manifest, data = load_bundle(path)
+def ensure_compatible(manifest, *, reevaluate=False):
     current = provenance()
     if manifest["environment"]["source_hash"] != current["source_hash"]:
         raise ValueError("execution source differs; use the original checkout for exact replay")
@@ -119,7 +130,32 @@ def replay_bundle(path):
         "dependencies"
     ].get("h3") != current["dependencies"].get("h3"):
         raise ValueError("Python/H3 environment differs from recorded execution")
-    recorder = Recorder(actor_for(manifest["mutation_id"], manifest["config"]))
+    needs_solver = reevaluate or manifest["fingerprint"].get("phase") == "solver"
+    if (
+        needs_solver
+        and manifest["config"].get("policy", "greedy") == "batch"
+        and any(
+            manifest["environment"]["dependencies"].get(name) != current["dependencies"].get(name)
+            for name in ("scipy", "numpy")
+        )
+    ):
+        raise ValueError("batch solver environment differs from recorded execution")
+
+
+def replay_bundle(path):
+    manifest, data = load_bundle(path)
+    ensure_compatible(manifest)
+    recorder = Recorder(
+        actor_for(manifest["mutation_id"], manifest["config"]),
+        trace_limits=manifest.get("trace_limits"),
+    )
+    try:
+        return _replay(manifest, data, recorder)
+    finally:
+        recorder.tape.close()
+
+
+def _replay(manifest, data, recorder):
     for index, row in enumerate(data["trace.jsonl"]):
         if recorder.failure is not None:
             raise ValueError("failure trace contains rows after its first failure")
@@ -130,6 +166,18 @@ def replay_bundle(path):
                 if len(recorder.tape) < 2_000_000 or row["failure"]["check_id"] != "STORM":
                     raise ValueError("unsupported harness observation")
                 recorder.fail(Violation("STORM", "two million event budget exceeded"), "harness")
+            elif row.get("observation") == "capture":
+                if not recorder.tape.near_limit or row["failure"]["check_id"] != "TRACE_BUDGET":
+                    raise ValueError("unsupported capture observation")
+                recorder.fail(
+                    Violation("TRACE_BUDGET", "trace byte budget exhausted before next step"),
+                    "capture",
+                )
+            elif row.get("observation") == "solver":
+                expected = {"type": "Solve", "data": row["effect"]}
+                if not len(recorder.tape) or expected not in recorder.tape[-1].get("effects", []):
+                    raise ValueError("solver observation has no preceding solve effect")
+                recorder.solve(Solve(**row["effect"]))
             else:
                 recorder.apply(decode_event(row["event"]), row["at_us"])
         except CapturedFailure:
@@ -154,9 +202,26 @@ def replay_bundle(path):
 
 def captured_execution(failure):
     recorder = failure.recorder
-    return {
-        "failure": {**recorder.failure, "mutation_id": None},
+    descriptor = recorder.failure or {
+        "category": "capture",
+        "check_id": "INCOMPLETE_TRACE",
+        "check_version": 1,
+        "phase": "capture",
+        "operation_kind": "Observation",
+        "subject_roots": {},
+        "detail": str(failure),
+    }
+    result = {
+        "failure": {
+            **descriptor,
+            "mutation_id": recorder.recipe["mutation_id"] if recorder.recipe else None,
+        },
         "tape": recorder.tape,
         "trace_hash": recorder.hexdigest(),
         "config": asdict(recorder.actor.config),
+        "recipe": recorder.recipe,
+        "trace_limits": recorder.tape.limits,
     }
+    if getattr(failure, "capture_error", None):
+        result["capture_error"] = failure.capture_error
+    return result

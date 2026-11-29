@@ -34,6 +34,13 @@ def parser() -> argparse.ArgumentParser:
     sim.add_argument("--riders", type=int, default=160)
     sim.add_argument("--seconds", type=float, default=60)
     sim.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
+    sim.add_argument("--offer-delay-ms", type=float, help="fixed synthetic offer reply delay")
+    sim.add_argument("--timer-delay-ms", type=float, default=0, help="synthetic timer delivery lag")
+    sim.add_argument(
+        "--mutation",
+        choices=["expired_accept"],
+        help="deliberately broken simulator implementation; never enabled in serving",
+    )
     sim.add_argument("--out", default="artifacts/city.json")
     sim.add_argument("--failure-dir", default="artifacts/failures")
     replay_cmd = commands.add_parser("replay", help="verify an ingress tape and final state digest")
@@ -63,7 +70,7 @@ def parser() -> argparse.ArgumentParser:
     bugs = commands.add_parser("bugs", help="demonstrate directed domain mutation detection")
     bugs.add_argument("--out", default="artifacts/bugs.json")
     bugs.add_argument("--failure-dir", default="artifacts/failures")
-    minimize = commands.add_parser("minimize", help="reduce a directed failure recipe")
+    minimize = commands.add_parser("minimize", help="reduce a captured scenario failure recipe")
     minimize.add_argument("path")
     minimize.add_argument("--out", required=True)
     minimize.add_argument("--max-runs", type=int, default=200)
@@ -84,8 +91,13 @@ def main() -> None:
                     drivers=args.drivers,
                     riders=args.riders,
                     duration_us=int(args.seconds * 1_000_000),
+                    offer_delay_us=(
+                        None if args.offer_delay_ms is None else int(args.offer_delay_ms * 1000)
+                    ),
+                    timer_delay_us=int(args.timer_delay_ms * 1000),
                 ),
                 Config(policy=args.policy),
+                mutation_id=args.mutation,
             )
             write_json(args.out, result)
             print(json.dumps(brief(result), indent=2))
@@ -106,6 +118,8 @@ def main() -> None:
                 args.path, args.out, max_runs=args.max_runs, max_seconds=args.max_seconds
             )
             print(json.dumps(result, indent=2))
+            if result["status"] == "interrupted":
+                raise SystemExit(130)
             if not result["one_minimal"]:
                 raise SystemExit(1)
         elif args.command == "sweep":
@@ -176,18 +190,24 @@ def main() -> None:
             if result["detected"] != result["required"]:
                 raise RuntimeError("a required mutation was not detected")
     except KeyboardInterrupt:
-        pass
+        raise SystemExit(130) from None
     except Exception as exc:
-        from hexfare.sim.world import CapturedFailure
+        from hexfare.sim.world import CapturedFailure, IncompleteCapture
 
-        if isinstance(exc, CapturedFailure):
+        if isinstance(exc, (CapturedFailure, IncompleteCapture)):
             from hexfare.sim.artifacts import captured_execution, save_bundle
 
             try:
                 bundle = save_bundle(
                     getattr(args, "failure_dir", "artifacts/failures"), captured_execution(exc)
                 )
-                print(f"FAIL {exc}\nReplay: hexfare replay {bundle}", file=sys.stderr)
+                if isinstance(exc, IncompleteCapture):
+                    print(
+                        f"FAIL {exc}\nIncomplete evidence (not replayable): {bundle}",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(f"FAIL {exc}\nReplay: hexfare replay {bundle}", file=sys.stderr)
                 if args.command == "sweep":
                     write_json(
                         args.out,
@@ -203,6 +223,9 @@ def main() -> None:
                     )
             except Exception as recording_error:
                 print(f"FAIL {exc}; artifact recording failed: {recording_error}", file=sys.stderr)
-            raise SystemExit(1) from exc
+                raise SystemExit(2) from recording_error
+            finally:
+                exc.recorder.tape.close()
+            raise SystemExit(2 if isinstance(exc, IncompleteCapture) else 1) from exc
         print(f"hexfare: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc

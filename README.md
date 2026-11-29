@@ -49,11 +49,32 @@ uv run hexfare replay artifacts/failures/failure-<id>
 uv run hexfare minimize artifacts/failures/failure-<id> --out artifacts/reduced
 ```
 
-Reduction regenerates consequences from directed operation groups, preserves the failure fingerprint,
-and verifies the reduced case three times plus its clean control. Time/run budgets are finite;
+Reduction supports directed recipes and general synthetic driver/request groups under greedy or
+batch matching. It regenerates consequences, preserves the failure fingerprint and verifies the
+reduced case three times. Mutants also require a healthy control. Time/run budgets are finite;
 incomplete reductions never claim minimality. Legacy successful v1 replay files remain supported.
-Current minimization supports the two directed greedy recipes, not arbitrary tapes or batch traces.
 Source changes require regenerating bundles or checking out the original code for exact replay.
+
+For an end-to-end synthetic example, deliberately enable the expiry mutant and delay timer delivery
+so a reply reaches the authority at the lease boundary:
+
+```sh
+uv run hexfare sim --drivers 8 --riders 10 --seconds 3 --mutation expired_accept \
+  --offer-delay-ms 3000 --timer-delay-ms 1 --failure-dir artifacts/synthetic-failures
+```
+
+This command intentionally exits 1 and prints a failure bundle path. Use that path with `replay`
+and `minimize` above. The serving runtime cannot enable mutations. Ordinary `sim` and `sweep`
+failures automatically retain their synthetic recipe; arbitrary recorded tapes without a recipe
+remain replayable but cannot be minimized.
+
+Diagnostic traces spool after 1 MiB and stop before the 64 MiB budget. Checksums, bundle writes and
+failure replay stream JSONL. Reducer workers exchange trace files and bounded metadata, keeping
+only the current candidate and best evidence rather than full traces for every trial. A normal
+byte-budget stop has a replayable terminal observation; an oversized record or storage error leaves
+explicitly incomplete evidence, rejected by replay and minimization. Successful v1 export and
+viewer frames still materialize in memory. See the [diagnostic plan](docs/plans/failure-artifacts-and-minimization.md)
+for resource limits, reduction units and remaining work.
 
 This is not yet the larger mutation corpus described in the research plan. `compare`
 uses paired synthetic arrivals and includes batching delay in request-to-pickup wait.
@@ -83,7 +104,7 @@ Use a fresh server for each independent smoke run so prior assignments do not al
 
 The index starts with a conservative occupied-cell scan, and travel time uses a haversine/speed
 proxy. Surge is an isolated controller primitive, not yet an evaluated pricing model. Historical
-data adapters, general scenario/fault minimization, distributed ownership and durable recovery remain
+data adapters, richer fault models, distributed ownership and durable recovery remain
 explicit next increments.
 
 Generated traces/results live in ignored `artifacts/`. Existing `docs/research/` records prior

@@ -2,19 +2,24 @@
 
 Status: implementation resumed by user, 29 November 2026. Baseline: commit `00b90e8`.
 
-Initial implementation now covers captured step/check/finalization failures, immutable checksummed
-bundles, strict failure replay, shared temporal checks, directed recipes and bounded subprocess
-group reduction. The two directed cases reduce their padded 15-step executions to 3 steps.
-The broader design below remains the target: spooled capture, scoped execution hashes, general
-synthetic recipes, complete exit/cancellation contracts and batch reduction are not yet complete.
-The first reducer uses full package source compatibility and a 64 MiB per-file bundle limit;
-it does not yet bound the recorder's in-memory trace. Do not mistake bundle output limits for a
-streaming memory guarantee.
+Implemented: captured step/check/solver/finalization failures, immutable checksummed bundles, strict
+failure replay, shared temporal checks, directed and general synthetic recipes, and supervised
+group reduction under greedy and batch policies. The two directed cases reduce their padded
+15-step executions to 3 steps. Synthetic reduction preserves dimensions, IDs, keyed draws, ping
+phases, fault settings and the original horizon while regenerating dependent events.
+
+Trace storage now spools after 1 MiB, with a 64 MiB trace cap and 1 MiB record cap. Saving,
+checksumming and failure replay stream JSONL. Workers send only metadata through stdout and reuse
+a trial file, retaining the best candidate separately. Budget stops, oversized records, solver
+exceptions, subprocess timeouts and cancellation have focused regression coverage.
+
+Remaining: execution-scoped hashes instead of whole-package compatibility, durable interrupted-run
+journals, streaming successful export, richer fault-root reduction and complete CLI divergence exit
+classification. These are separate increments; they do not block the implemented diagnostic path.
 
 This is the next increment of the existing single-authority alpha. It completes the diagnostic
-path around the working dispatcher, simulator and two directed mutants. Application implementation
-is paused for this planning pass. The present runtime, Git checkpoint, dependency lock and release
-scope remain the baseline.
+path around the working dispatcher, simulator and two directed mutants. The runtime, dependency
+lock and single-authority release scope remain the baseline.
 
 The goal is a concrete debugging workflow: a failed run preserves its evidence, another engineer
 reproduces the same failure, and a bounded reducer removes unnecessary scenario inputs without
@@ -22,7 +27,8 @@ changing the failure being investigated. Existing successful v1 simulation files
 
 ## 1. Current implementation and the gaps to close
 
-The source review establishes these specific starting points:
+The original source review established these starting points at `00b90e8`. The capture, recipe and
+reduction gaps listed here have since been addressed above; scoped provenance remains planned:
 
 - `sim/world.py`, `Recorder.apply`: `check(actor)` runs before the row is appended. If a check
   raises, the event that triggered it is missing from the retained tape. If `step()` raises, its
@@ -171,15 +177,20 @@ wall-clock timeouts are harness outcomes, not evidence of a dispatch invariant v
 
 ### Bound memory and output
 
-Use a host-owned spooled JSONL trace: keep the first 8 MiB in memory, then spill under a private
-temporary directory in the configured artifact filesystem. The initial diagnostic hard cap is
-256 MiB of trace data per run. Retain the simulator's existing event cap as a separate declared
-budget; stop at whichever budget applies first.
+Use a host-owned spooled JSONL trace: keep the first 1 MiB in memory, then spill into an OS-owned
+temporary file. The diagnostic hard cap is 64 MiB of trace data per run and 1 MiB per record.
+The compact offset index uses eight bytes per event. Retain the simulator's two-million-event cap
+as a separate budget; stop at whichever applies first. The spool is process-owned temporary storage,
+not a durable crash journal. Publication stages the bundle inside the selected artifact filesystem.
 
-The capture mode, byte count and truncation state are explicit. Reaching a recording limit produces
-a diagnostic incomplete bundle with a retained prefix and triggering input where possible. It
-must not be advertised as an exact reproducer or passed to the minimizer. Successful v1 export can
-materialize its existing return shape; streaming success export is a later optimization.
+Trace limits and file byte counts are explicit in the manifest. Before a step, reserve space for
+one maximum-sized record plus a terminal observation. A conservative byte-budget stop records
+`TRACE_BUDGET` before executing another input; this complete execution is replayable, but resource
+failures are excluded from reduction. A single oversized record or spool write failure produces an
+`incomplete-<id>` bundle with `complete: false`, `capture_error.json`, the retained prefix and the
+original failure descriptor when available. Never advertise that prefix as an exact reproducer or
+pass it to the minimizer. Successful v1 export and optional viewer frames still materialize; trace
+limits bound retained event data, not actor state, a single transition's allocations or total RSS.
 
 These values are configurable implementation starting points. They should be calibrated against
 the existing default 100-driver/160-rider run before larger scenarios. A bounded reducer never
@@ -219,7 +230,13 @@ replay merely because some similarly named assertion fires.
 
 ### Stable inputs, regenerated consequences
 
-Store each exogenous root with its original identity, timestamp, payload, root order and actor ID.
+Preserve each exogenous root's original identity, timestamp, payload, order and actor ID. Directed
+recipes store root records. Synthetic recipes store the original `Scenario`, `Config`, mutation
+identity and `enabled_groups`; the pinned generation code derives roots from those fixed inputs.
+Driver groups use `d00000` IDs and own registration plus their ping chain. Request groups use
+`r000000` IDs and own the original arrival plus duplicate deliveries. A mask never recomputes ping
+phases using the reduced fleet size. `offer_delay_us` optionally fixes reply latency and
+`timer_delay_us` delays timer delivery without changing the core's logical expiry comparisons.
 Retained driver/rider IDs are never renumbered. Keep the original random seed, generation algorithm,
 world model, configuration, observation horizon and drain policy fixed during reduction.
 
@@ -242,8 +259,9 @@ keeps its position.
 
 First implement deletion of complete root operation groups: a rider request and its duplicate
 delivery roots, or a driver registration together with its workload-generated ping stream. Do not
-automatically delete a subject root named by the target fingerprint. Explicit fault or decision
-overrides form a second root class once their dependencies are represented.
+accept a changed subject fingerprint. The final deletion sweep tries each remaining group,
+including subjects, to establish necessity. Explicit fault or decision overrides form a second
+root class once their dependencies are represented; current timing settings stay fixed.
 
 Validate dependencies before a trial. A retained directed action requiring a removed registration,
 hold or assignment is `UNRESOLVED`. Do not silently redirect it, remove additional inputs without
@@ -261,10 +279,16 @@ requirement to keep the whole workload fixed.
 Strict replay always uses recorded `BatchResult` or `BatchFailed` inputs. A candidate whose graph
 changes needs a result for its new graph; old solver pairs cannot be transplanted.
 
-The initial reducer supports greedy recipes and the two directed mutants end to end. It can capture
-and strictly replay batch failures, but returns `unsupported_reduction` for recipes containing
-solver jobs until deterministic graph-hash caching and tie handling have their own acceptance case.
-This is a visible capability boundary, not an implicit fallback to a different matching policy.
+The reducer now supports greedy and batch synthetic recipes. Every batch candidate solves its new
+graph; solver outputs are not transplanted or cached across graphs. Source, Python, H3, SciPy and
+NumPy versions must match for batch reevaluation. Three identical original digests must match the
+recorded trace, and three reduced digests plus strict bundle replay must agree before claiming
+minimality. The focused batch acceptance case removes irrelevant roots while preserving an expiry
+failure and passing the healthy control. There is no cross-version tie-order guarantee.
+
+Strict replay reuses recorded batch results and does not require the solver environment, unless the
+recorded failure occurred inside the solver itself. Solver exceptions can be captured/replayed;
+infrastructure/resource/solver failures remain unsupported minimization targets in this increment.
 
 ## 6. Predicate, algorithm and bounded execution
 
@@ -314,7 +338,7 @@ close its pipes and release resources before the next trial. Do not poll without
 dispatch unbounded concurrent trials. A small fixed worker protocol is sufficient; no worker pool
 or remote job service is needed.
 
-Cache only resolved outcomes by execution/observer/configuration identity, recipe hash and retained
+Cache only healthy outcomes by execution/observer/configuration identity, recipe hash and retained
 root mask. Do not cache resource-contention timeouts as semantic results. Save only accepted best
 candidates and a bounded attempt log. On cancellation, stop new trials, terminate the current worker
 and preserve the last independently verified candidate; an interrupted minimization is not completed.
@@ -343,7 +367,8 @@ or unsupported recipe gets an actionable diagnostic and no misleading output bun
 `bugs` gains the same bundle path reporting and routes both existing mutants and clean controls
 through the common observation runner. The serving CLI cannot select a mutation.
 
-Exit contracts:
+Target exit contracts (divergence classification remains a follow-up; current CLI reports general
+invalid/replay errors as 2 and supports interrupted reduction as 130):
 
 - `sim`/`sweep`: 0 for healthy completion, 1 for captured execution failure, 2 for invalid invocation,
   incompatible setup or recording failure. Preserve execution failure details if recording also fails.
@@ -406,18 +431,19 @@ Update README/CONTRIBUTING with actual commands only after implementation passes
 new schema fixtures in wheel/sdist as appropriate and ensure no private/generated bundles enter
 the distribution. Record progress with exact results and remaining capability limits.
 
-Keep the focused existing seven tests. Add a compact regression file covering the cases above,
+Keep the focused regression suite. Add compact cases covering the contracts above,
 sharing fixtures instead of adding one test for every manifest field. Run the existing small sweep
 and a clean package smoke once after integration. Do not begin a new 1,000-seed hunt or 10K-socket
 benchmark as a prerequisite for this diagnostic increment.
 
 ## 9. Progress alignment and review gate
 
-The alpha remains built at `00b90e8`. F1–F5 are planned, not partially implemented. The immediate
-next code change, when implementation resumes, is F1; historical data, surge evaluation and
-distribution stay behind this increment in the existing roadmap.
+The alpha remains anchored at `00b90e8`; `a4efdc6` added the initial F1–F5 diagnostic path. This
+increment extends F2–F4 with bounded streaming capture, synthetic/batch reduction and supervised
+stop handling. F5 documentation follows the shipped behaviour above. Historical data, surge
+evaluation and distribution stay behind this increment in the existing roadmap.
 
-Before implementation, review these four design properties against the code:
+For subsequent changes, preserve these four design properties:
 
 1. The failing input survives every supported failure phase without fabricating effects.
 2. Exact replay and reduced-scenario reevaluation have different comparisons and result labels.
