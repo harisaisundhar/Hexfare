@@ -70,5 +70,21 @@ has a new run ID and accepts no commands from old runs. It does not recover acti
 state, or perform automatic failover. Stable driver-ID ownership and query fanout precede any future
 geographic handoff; durable commitments and reconciliation precede restart safety claims.
 
-The surge controller is an isolated policy primitive with dimensionless pressure and elapsed-time
-rate limits. It is not yet integrated into a calibrated rider/driver-response experiment or the map.
+## Historical research world
+
+Coordinate-era CSV inputs become content-checked trip roots with source-row identities, fixed
+arrival offsets, pickup/dropoff coordinates and observed occupied duration. New York timestamp
+folds/gaps, geographic bounds, duration/distance/speed ceilings and import limits are explicit.
+Official fetches are bounded ordered prefixes, not complete or representative demand windows.
+
+The same world runner drives synthetic and historical recipes. Pickup and occupied legs update
+driver pings; the final dropoff ping precedes completion. Idle drivers wait at the last destination.
+Straight-line interpolation and haversine pickup ETA are declared proxies, not a road network.
+Viewer sampling is separate from per-step replay evidence and does not change core behaviour.
+
+The surge controller now drives an experimental admission model using semantic keyed willingness,
+EWMA pressure and rate-limited multipliers. All potential arrivals remain in report denominators.
+Paired studies hold potential trips and initial fleet fixed, regenerate policy-dependent descendants,
+supervise arms with wall deadlines, replay successful bundles and preserve partial failure receipts.
+The price response is uncalibrated; small synthetic or historical-prefix runs support functional
+acceptance only. See [the research protocol](RESEARCH.md) for artifact and interpretation contracts.

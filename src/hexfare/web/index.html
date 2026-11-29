@@ -15,26 +15,38 @@
       <h1>A city you can replay.</h1>
       <p>Inspect the fleet, follow an assignment, and see the state behind the movement.</p>
     </section>
+    <section id="research" class="research" hidden aria-label="Experiment comparison">
+      <p class="eyebrow">PAIRED EXPERIMENT</p>
+      <h2 id="study-status">Model results</h2>
+      <p id="data-note" class="data-note"></p>
+      <div id="arm-cards" class="arm-cards"></div>
+      <details><summary>Assumptions and interpretation</summary><ul id="assumptions"></ul></details>
+    </section>
+    <div id="run-picker" class="run-picker" hidden>
+      <label for="run-select">Inspect a run</label><select id="run-select"></select>
+    </div>
     <section class="metrics" aria-label="City statistics">
       <div><span id="fleet">0</span><label>drivers</label></div>
       <div><span id="idle">0</span><label>available</label></div>
       <div><span id="active">0</span><label>active assignments</label></div>
       <div><span id="matched">0</span><label>committed requests</label></div>
       <div><span id="clock">0:00</span><label>actor time</label></div>
+      <div><span id="price">1.00×</span><label>modeled price</label></div>
     </section>
     <div class="workspace">
       <section class="map-panel">
-        <div class="panel-heading"><h2>Manhattan · synthetic fleet</h2><span>Longitude / latitude</span></div>
+        <div class="panel-heading"><h2 id="map-title">Manhattan · synthetic fleet</h2><span>Straight-line position proxy</span></div>
         <svg id="city" viewBox="0 0 920 620" role="img" aria-label="Fleet positions and assignments">
           <defs><pattern id="grid" width="46" height="31" patternUnits="userSpaceOnUse">
             <path d="M 46 0 L 0 0 0 31" fill="none" stroke="currentColor" stroke-width="0.5"/>
           </pattern></defs>
           <rect width="920" height="620" fill="url(#grid)" class="grid"/>
-          <g id="assignments"></g><g id="requests"></g><g id="drivers"></g>
+          <g id="cells"></g><g id="assignments"></g><g id="requests"></g><g id="drivers"></g>
         </svg>
         <div class="legend"><span><i class="available"></i>Available</span>
           <span><i class="held"></i>Held</span><span><i class="assigned"></i>Assigned</span>
           <span><i class="rider"></i>Request</span></div>
+        <label class="layer-control"><input id="show-cells" type="checkbox" checked>H3 occupied cells</label>
         <div class="transport" id="transport" hidden>
           <button id="play">Pause</button><button id="step">Step</button>
           <input id="seek" type="range" min="0" max="0" value="0" aria-label="Replay frame">
@@ -48,7 +60,7 @@
         <section><h2>Recent decisions</h2><div id="decisions" aria-live="off"></div></section>
       </aside>
     </div>
-    <footer><span>Haversine ETA proxy · synthetic coordinates · ephemeral run</span>
+    <footer><span id="model-note">Haversine pickup proxy · modeled movement · ephemeral authority</span>
       <span id="run">No run loaded</span></footer>
   </main>
   <script type="module" src="/app.js"></script>

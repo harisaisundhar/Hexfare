@@ -56,7 +56,14 @@ def test_synthetic_failure_reduction_regenerates_consequences(tmp_path, policy):
 
 def test_mask_preserves_root_draws_but_regenerates_generated_ids():
     recipe = scenario_recipe(
-        Scenario(drivers=8, riders=10, duration_us=3_000_000, offer_loss=0, decline_rate=0),
+        Scenario(
+            drivers=8,
+            riders=10,
+            duration_us=3_000_000,
+            offer_loss=0,
+            decline_rate=0,
+            movement="static",
+        ),
         Config(radius_m=10_000),
     )
     original = evaluate(recipe)
@@ -76,6 +83,8 @@ def test_mask_preserves_root_draws_but_regenerates_generated_ids():
             for r in result["tape"]
             if r["event"]["type"] in {"Register", "Ride", "Ping"}
             and r["event"]["data"].get("request_id") != first_ride
+            # Busy-driver heartbeats during drain are regenerated descendants.
+            and r["at_us"] <= recipe["scenario"]["duration_us"]
         ]
 
     assert roots(original) == roots(reduced)

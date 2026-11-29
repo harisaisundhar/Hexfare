@@ -124,13 +124,14 @@ def load_bundle(path):
 
 def ensure_compatible(manifest, *, reevaluate=False):
     current = provenance()
-    if manifest["environment"]["source_hash"] != current["source_hash"]:
+    key = "execution_hash" if "execution_hash" in manifest["environment"] else "source_hash"
+    if manifest["environment"][key] != current[key]:
         raise ValueError("execution source differs; use the original checkout for exact replay")
     if manifest["environment"]["python"] != current["python"] or manifest["environment"][
         "dependencies"
     ].get("h3") != current["dependencies"].get("h3"):
         raise ValueError("Python/H3 environment differs from recorded execution")
-    needs_solver = reevaluate or manifest["fingerprint"].get("phase") == "solver"
+    needs_solver = reevaluate or manifest.get("fingerprint", {}).get("phase") == "solver"
     if (
         needs_solver
         and manifest["config"].get("policy", "greedy") == "batch"

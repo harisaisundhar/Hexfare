@@ -13,8 +13,9 @@ checksumming and failure replay stream JSONL. Workers send only metadata through
 a trial file, retaining the best candidate separately. Budget stops, oversized records, solver
 exceptions, subprocess timeouts and cancellation have focused regression coverage.
 
-Remaining: execution-scoped hashes instead of whole-package compatibility, durable interrupted-run
-journals, streaming successful export, richer fault-root reduction and complete CLI divergence exit
+The single-authority lab increment adds execution-scoped hashes, streaming successful run bundles
+and historical recipe reduction. Remaining: durable interrupted-run
+journals, richer fault-root reduction and complete CLI divergence exit
 classification. These are separate increments; they do not block the implemented diagnostic path.
 
 This is the next increment of the existing single-authority alpha. It completes the diagnostic
@@ -28,7 +29,7 @@ changing the failure being investigated. Existing successful v1 simulation files
 ## 1. Current implementation and the gaps to close
 
 The original source review established these starting points at `00b90e8`. The capture, recipe and
-reduction gaps listed here have since been addressed above; scoped provenance remains planned:
+reduction gaps listed here have since been addressed above, including scoped execution provenance:
 
 - `sim/world.py`, `Recorder.apply`: `check(actor)` runs before the row is appended. If a check
   raises, the event that triggered it is missing from the retained tape. If `step()` raises, its

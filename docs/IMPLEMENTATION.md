@@ -1,6 +1,6 @@
 # Implementation status
 
-The 29 November implementation starts with a usable single-authority alpha. The original build
+The 29 November implementation provides the complete local single-authority lab workflow. The original build
 plan is a research input; its HRW geographic handoff and TTL-only restart recovery are superseded.
 
 ## Available
@@ -14,35 +14,46 @@ plan is a research input; its HRW geographic handoff and TTL-only restart recove
   exact failure replay. Traces spool after 1 MiB with a 64 MiB byte cap and 1 MiB record cap.
   Complete budget stops replay; oversized records/storage errors retain explicitly incomplete
   evidence. Checksumming, saving and failure replay stream JSONL.
-- Bounded subprocess reduction of directed groups and general synthetic driver/request roots,
+- Bounded subprocess reduction of directed, synthetic and historical driver/request roots,
   for greedy and batch policies. Original IDs, keyed draws, ping phases and the horizon stay fixed;
   consequences regenerate through the same simulator. Original/reduced repeat verification,
   mutant controls and final bundle replay gate minimality. Timeout and cancellation preserve the
   best completed candidate. Worker traces remain on disk; legacy success traces remain readable.
 - Asyncio WebSocket server, bounded writer queues, a live synthetic city and offline replay viewer.
 - A single-process open-loop smoke generator retaining every intended rider operation.
-- A paired synthetic greedy/batch comparison and an isolated surge controller primitive.
+- Official coordinate-era TLC fetch/import, source receipts/checksums, timezone and quality
+  validation, stable normalized trip roots and filtering/selection accounting.
+- Pickup/occupied movement with observed historical durations, final dropoff location before
+  release, and busy-driver heartbeats through drain. Idle supply waits at its last destination.
+- Streaming successful run bundles and execution-scoped compatibility alongside legacy replay.
+- Supervised paired greedy/batch and fixed-price/surge sensitivity studies, matched workload/fleet
+  hashes, complete demand denominators, conditional wait/busy metrics, partial receipts and JSON/CSV.
+- A study inspector with run selection, replay seeking, driver trip phase, dynamic bounds, H3
+  cells, source sampling disclosure and global counts distinct from rendered samples.
+- Live Prometheus counters/gauges and cumulative ingress-wait/transition histograms.
 
-The diagnostic checkpoint passes 18 focused tests and a 20-seed correctness/replay sweep with
-zero violations. The documented synthetic expiry example reduces 18 root groups/37 events to
-2 groups/5 events, preserving its failure and passing the healthy control. A clean base-wheel
-installation runs successful simulation/replay and replays the reduced failure without serving
-or matching extras. These are functional acceptance results, not statistical research or capacity
-measurements.
+The initial diagnostic checkpoint passed 18 focused tests; the current suite passes 24. The research workflow adds
+normalization/DST/quality, historical movement/reduction, successful bundle integrity, paired study
+accounting, timeout receipts, scoped compatibility and telemetry acceptance cases. Official-data
+smoke retained 196 of 200 fetched rows and completed all eight paired arms with strict replay.
+The ordered source prefix is disclosed; these are functional acceptance results, not population
+research or capacity measurements. Release verification is recorded in the
+[lab plan](plans/single-authority-research-lab.md).
 
 ## Next increments
 
-1. Extend the [diagnostic design](plans/failure-artifacts-and-minimization.md) with execution-scoped
-   compatibility hashes, richer fault roots, durable interrupted-run journals and streaming success
-   export. Current reduction is one-minimal with respect to deleting complete root groups under a
+1. Extend the [diagnostic design](plans/failure-artifacts-and-minimization.md) with richer fault
+   roots and durable interrupted-run journals. Current reduction is one-minimal under deleting
+   complete root groups with a
    fixed model and horizon; it makes no event-level or global-minimality claim. Infrastructure/solver
-   exceptions and resource-budget observations are capture/replay-only reduction targets. Whole-package
-   source compatibility remains conservative. Actor state and optional viewer frames have separate
+   exceptions and resource-budget observations are capture/replay-only reduction targets. Actor state and viewer frames have separate
    memory costs; trace limits do not imply a bound on total process memory.
-2. Historical TLC manifest/fetch adapter and more realistic driver travel and progress models.
-3. Integrate and evaluate surge with explicit behavioural assumptions and held-out scenarios.
-4. Prometheus/HDR export, calibrated multi-process loading and repeated 10K-socket measurements.
-5. Richer H3 map layers, scenario comparisons and incremental feed snapshots.
+2. Modern zone-only/Parquet adapters with declared spatial uncertainty, road-network routing,
+   calibrated movement/driver behaviour and richer supply initialization.
+3. Powered multi-window held-out experiments and calibrated price response. The implemented surge
+   model is an explicit sensitivity experiment, not a finding about real rider economics.
+4. HDR/multi-process calibration and repeated 10K-socket measurements; no capacity headline yet.
+5. Incremental observer snapshots and larger map rendering budgets after measurement.
 6. Static driver-ID owners and request coordination; then durable recovery in a separate release.
 
 Testing is intentionally focused for this implementation pass. Reference state machines, property

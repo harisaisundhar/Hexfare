@@ -55,3 +55,11 @@ An observer cannot issue domain commands.
 
 The demo and bench commands include reference clients. A new server starts a new world and run ID.
 The protocol has no restart reconciliation or cross-owner messages in this alpha.
+
+## Local observability
+
+The serving inspector's HTTP listener exposes `GET /metrics` in Prometheus text format. It reports
+processed transitions, slow-consumer disconnects, connection count, ingress depth, retained drivers
+and requests, plus cumulative ingress-wait and transition-time histograms in seconds. Ingress wait
+includes producer backpressure before queue insertion. Transition timing includes effect routing.
+Scrapes are observational and do not participate in dispatch invariants. All listeners remain local.

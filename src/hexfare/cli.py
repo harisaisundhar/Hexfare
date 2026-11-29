@@ -9,19 +9,15 @@ from pathlib import Path
 from hexfare import __version__
 from hexfare.core.model import Config
 from hexfare.sim.world import Scenario, replay, simulate
-
-
-def write_json(path: str | Path, value) -> None:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # The temp file stays on the same filesystem; readers see complete artifacts.
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, separators=(",", ":"), allow_nan=False) + "\n")
-    temporary.replace(target)
+from hexfare.storage import write_json
 
 
 def brief(result: dict) -> dict:
-    return {k: v for k, v in result.items() if k not in {"tape", "frames", "final_state"}}
+    return {
+        k: v
+        for k, v in result.items()
+        if k not in {"tape", "frames", "final_state", "demand", "pricing"}
+    }
 
 
 def parser() -> argparse.ArgumentParser:
@@ -34,6 +30,9 @@ def parser() -> argparse.ArgumentParser:
     sim.add_argument("--riders", type=int, default=160)
     sim.add_argument("--seconds", type=float, default=60)
     sim.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
+    sim.add_argument("--movement", choices=["linear", "static"], default="linear")
+    sim.add_argument("--surge", action="store_true")
+    sim.add_argument("--bundle", action="store_true", help="stream a portable run directory")
     sim.add_argument("--offer-delay-ms", type=float, help="fixed synthetic offer reply delay")
     sim.add_argument("--timer-delay-ms", type=float, default=0, help="synthetic timer delivery lag")
     sim.add_argument(
@@ -78,6 +77,47 @@ def parser() -> argparse.ArgumentParser:
     compare = commands.add_parser("compare", help="paired synthetic greedy/batch experiment")
     compare.add_argument("--seeds", type=int, default=3)
     compare.add_argument("--out", default="artifacts/matching.json")
+    for name, help_text in [
+        ("fetch-tlc", "fetch a bounded official 2015 coordinate CSV"),
+        ("import-tlc", "normalize a local coordinate CSV"),
+    ]:
+        cmd = commands.add_parser(name, help=help_text)
+        if name == "import-tlc":
+            cmd.add_argument("path")
+        cmd.add_argument(
+            "--start", required=True, help="NY local time or an ISO timestamp with offset"
+        )
+        cmd.add_argument("--seconds", type=float, default=600)
+        cmd.add_argument("--limit", type=int, default=1000)
+        cmd.add_argument("--out", required=True)
+    historical = commands.add_parser("historical", help="simulate normalized historical trips")
+    historical.add_argument("path")
+    historical.add_argument("--drivers", type=int, default=30)
+    historical.add_argument("--seed", type=int, default=42)
+    historical.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
+    historical.add_argument("--surge", action="store_true")
+    historical.add_argument("--out", default="artifacts/historical")
+    historical.add_argument("--failure-dir", default="artifacts/failures")
+    study = commands.add_parser(
+        "research", help="paired matching and surge experiment with run bundles"
+    )
+    study.add_argument(
+        "--dataset",
+        action="append",
+        default=[],
+        help="normalized dataset; repeat for multiple windows",
+    )
+    study.add_argument("--drivers", type=int, default=20)
+    study.add_argument(
+        "--riders", type=int, default=80, help="synthetic demand when no dataset is supplied"
+    )
+    study.add_argument("--seconds", type=float, default=120)
+    study.add_argument("--seeds", type=int, default=2)
+    study.add_argument(
+        "--policies", nargs="+", choices=["greedy", "batch"], default=["greedy", "batch"]
+    )
+    study.add_argument("--run-seconds", type=float, default=120)
+    study.add_argument("--out", default="artifacts/study")
     return root
 
 
@@ -85,32 +125,96 @@ def main() -> None:
     args = parser().parse_args()
     try:
         if args.command == "sim":
-            result = simulate(
-                Scenario(
-                    seed=args.seed,
-                    drivers=args.drivers,
-                    riders=args.riders,
-                    duration_us=int(args.seconds * 1_000_000),
-                    offer_delay_us=(
-                        None if args.offer_delay_ms is None else int(args.offer_delay_ms * 1000)
-                    ),
-                    timer_delay_us=int(args.timer_delay_ms * 1000),
+            scenario = Scenario(
+                seed=args.seed,
+                drivers=args.drivers,
+                riders=args.riders,
+                duration_us=int(args.seconds * 1_000_000),
+                offer_delay_us=(
+                    None if args.offer_delay_ms is None else int(args.offer_delay_ms * 1000)
                 ),
-                Config(policy=args.policy),
-                mutation_id=args.mutation,
+                timer_delay_us=int(args.timer_delay_ms * 1000),
+                movement=args.movement,
+                surge=args.surge,
             )
-            write_json(args.out, result)
+            if args.bundle:
+                from hexfare.sim.runs import run_to_directory
+                from hexfare.sim.world import scenario_recipe
+
+                result = run_to_directory(
+                    scenario_recipe(
+                        scenario, Config(policy=args.policy), mutation_id=args.mutation
+                    ),
+                    args.out,
+                )
+            else:
+                result = simulate(scenario, Config(policy=args.policy), mutation_id=args.mutation)
+                write_json(args.out, result)
             print(json.dumps(brief(result), indent=2))
         elif args.command == "replay":
             path = Path(args.path)
-            value = None if path.is_dir() else json.loads(path.read_text())
-            if value is None or value.get("schema_version") == 2:
+            value = (
+                json.loads((path / "manifest.json").read_text())
+                if path.is_dir()
+                else json.loads(path.read_text())
+            )
+            if value.get("schema_version") == 3:
+                from hexfare.sim.runs import replay_run
+
+                result = replay_run(path)
+            elif value.get("schema_version") == 2:
                 from hexfare.sim.artifacts import replay_bundle
 
                 result = replay_bundle(path)
             else:
                 result = replay(value)
             print(json.dumps(result, indent=2))
+        elif args.command == "fetch-tlc":
+            from hexfare.data.trips import fetch_tlc
+
+            print(
+                json.dumps(
+                    fetch_tlc(args.out, start=args.start, seconds=args.seconds, limit=args.limit),
+                    indent=2,
+                )
+            )
+        elif args.command == "import-tlc":
+            from hexfare.data.trips import normalize
+
+            workload = normalize(
+                args.path, start=args.start, seconds=args.seconds, limit=args.limit
+            )
+            write_json(args.out, workload)
+            print(json.dumps({k: v for k, v in workload.items() if k != "trips"}, indent=2))
+        elif args.command == "historical":
+            from hexfare.data.trips import load_workload
+            from hexfare.sim.runs import run_to_directory
+            from hexfare.sim.world import historical_recipe
+
+            recipe = historical_recipe(
+                load_workload(args.path),
+                drivers=args.drivers,
+                seed=args.seed,
+                config=Config(policy=args.policy),
+                surge=args.surge,
+            )
+            print(json.dumps(run_to_directory(recipe, args.out), indent=2))
+        elif args.command == "research":
+            from hexfare.studies import research
+
+            result = research(
+                args.out,
+                datasets=args.dataset,
+                seeds=args.seeds,
+                drivers=args.drivers,
+                riders=args.riders,
+                seconds=args.seconds,
+                policies=args.policies,
+                run_seconds=args.run_seconds,
+            )
+            print(json.dumps({k: v for k, v in result.items() if k != "runs"}, indent=2))
+            if result["status"] != "complete":
+                raise SystemExit(130 if result["status"] == "interrupted" else 1)
         elif args.command == "minimize":
             from hexfare.sim.minimize import minimize
 

@@ -53,7 +53,11 @@ def actor_for(mutation_id, config):
 
 
 def validate(recipe):
-    if recipe.get("schema_version") != 1 or recipe.get("kind") not in {"directed", "synthetic"}:
+    if recipe.get("schema_version") != 1 or recipe.get("kind") not in {
+        "directed",
+        "synthetic",
+        "historical",
+    }:
         raise ValueError("unsupported reduction recipe")
     if recipe["mutation_id"] not in {None, *CASES}:
         raise ValueError("unknown mutation ID")
@@ -63,11 +67,21 @@ def validate(recipe):
         raise ValueError("invalid root mask")
     if len(set(enabled)) != len(enabled):
         raise ValueError("duplicate root group")
-    if recipe["kind"] == "synthetic":
+    if recipe["kind"] in {"synthetic", "historical"}:
         scenario = Scenario(**recipe["scenario"])
-        available = {f"d{i:05}" for i in range(scenario.drivers)} | {
-            f"r{i:06}" for i in range(scenario.riders)
-        }
+        if recipe["kind"] == "historical":
+            from hexfare.data.trips import validate_workload
+
+            trips = validate_workload(recipe["workload"])
+            if (
+                len(trips) != scenario.riders
+                or recipe["workload"]["duration_us"] != scenario.duration_us
+            ):
+                raise ValueError("historical scenario dimensions differ from dataset")
+            requests = {t.request_id for t in trips}
+        else:
+            requests = {f"r{i:06}" for i in range(scenario.riders)}
+        available = {f"d{i:05}" for i in range(scenario.drivers)} | requests
         if not set(enabled) <= available:
             raise ValueError("unknown root group")
         return
@@ -81,7 +95,7 @@ def validate(recipe):
 def evaluate(recipe: dict, *, control=False, materialize=True) -> dict:
     validate(recipe)
     recipe = {**recipe, "mutation_id": None if control else recipe["mutation_id"]}
-    if recipe["kind"] == "synthetic":
+    if recipe["kind"] in {"synthetic", "historical"}:
         try:
             execution = run_scenario(recipe)
             result = {**execution, "outcome": "CLEAN", "failure": None}

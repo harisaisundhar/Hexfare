@@ -13,6 +13,7 @@ from hexfare.core.events import BatchFailed, Cancel, Disconnect, Register, Ride,
 from hexfare.server.codec import decode_client
 from hexfare.server.viewer import viewer_server
 from hexfare.solver import solve
+from hexfare.telemetry import Histogram
 
 
 @dataclass(eq=False)
@@ -38,6 +39,27 @@ class Host:
         self.event_count = 0
         self.outbox_disconnects = 0
         self.handles: set = set()
+        self.ingress_wait = Histogram()
+        self.transition_time = Histogram()
+
+    def metrics(self):
+        values = {
+            "events_processed_total": ("counter", self.event_count),
+            "slow_consumer_disconnects_total": ("counter", self.outbox_disconnects),
+            "connections": ("gauge", len(self.connections)),
+            "ingress_depth": ("gauge", self.ingress.qsize()),
+            "drivers": ("gauge", len(self.actor.drivers)),
+            "requests_retained": ("gauge", len(self.actor.requests)),
+        }
+        lines = [
+            f"# TYPE hexfare_{name} {kind}\nhexfare_{name} {value}"
+            for name, (kind, value) in values.items()
+        ]
+        lines += [
+            self.ingress_wait.prometheus("hexfare_ingress_wait_seconds"),
+            self.transition_time.prometheus("hexfare_transition_seconds"),
+        ]
+        return "\n".join(lines) + "\n"
 
     def now_us(self):
         return (time.monotonic_ns() - self.started_ns) // 1000
@@ -66,12 +88,14 @@ class Host:
 
     async def submit(self, event, conn=None):
         future = asyncio.get_running_loop().create_future()
-        await self.ingress.put((event, conn, future))
+        await self.ingress.put((event, conn, future, time.monotonic_ns()))
         await future
 
     async def consume(self):
         while True:
-            event, conn, future = await self.ingress.get()
+            event, conn, future, enqueued_ns = await self.ingress.get()
+            started_ns = time.monotonic_ns()
+            self.ingress_wait.observe((started_ns - enqueued_ns) / 1_000_000_000)
             try:
                 effects = self.actor.step(event, self.now_us())
                 if conn is not None and isinstance(event, Register):
@@ -104,6 +128,8 @@ class Host:
                 if not future.done():
                     future.set_exception(exc)
                 raise
+            finally:
+                self.transition_time.observe((time.monotonic_ns() - started_ns) / 1_000_000_000)
 
     def _timer(self, effect):
         loop = asyncio.get_running_loop()
@@ -213,7 +239,7 @@ async def run(port=8787, http_port=8788, demo_drivers=0):
     except ImportError as exc:
         raise RuntimeError("server requires: uv sync --extra serve") from exc
     host = Host()
-    http = viewer_server(http_port, ws_port=port)
+    http = viewer_server(http_port, ws_port=port, metrics_provider=host.metrics)
     consumer = host.spawn(host.consume())
     host.spawn(host.feed())
     try:

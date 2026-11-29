@@ -6,6 +6,7 @@ uv run ruff check src tests
 uv run ruff format --check src tests
 uv run pytest -q
 uv run hexfare sweep --seeds 20
+uv run hexfare research --policies greedy --seeds 1 --drivers 3 --riders 8 --seconds 10 --out artifacts/research-smoke
 ```
 
 Keep domain changes free of clocks, sockets, tasks and global randomness. Preserve effect order.
@@ -22,3 +23,8 @@ recipe. Run `hexfare replay <bundle>` before reducing it with
 the reduction report. Exact replay requires the recorded checkout; regenerate evidence after source
 changes. Only verified root-group deletion warrants a one-minimal claim. An incomplete bundle,
 timeout, different failure or exhausted budget never establishes minimality.
+
+Use a hand-authored fixture for adapter tests. Retain source receipts for downloaded data, keep real
+trip files outside Git, and label API prefixes and model response assumptions. Research changes
+must preserve paired potential-demand/fleet hashes and all-request outcome accounting. Follow
+[RESEARCH.md](docs/RESEARCH.md) before making policy or scale claims.

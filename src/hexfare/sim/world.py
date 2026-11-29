@@ -6,8 +6,11 @@ another rider's acceptance or arrival draws. The tape records solver completions
 
 import hashlib
 import heapq
+import math
 from collections import Counter
 from dataclasses import asdict, dataclass
+
+from h3.api import basic_int as h3
 
 from hexfare import __version__
 from hexfare.core.dispatch import TERMINAL, Dispatcher
@@ -23,8 +26,11 @@ from hexfare.core.events import (
     encode_event,
 )
 from hexfare.core.model import Config, record
+from hexfare.core.surge import Surge
 from hexfare.provenance import provenance
 from hexfare.sim.checks import Violation, check
+from hexfare.sim.metrics import summarize
+from hexfare.sim.motion import Finish, Heartbeat, Journey, PriceTick
 from hexfare.sim.trace import TraceCapacityError, TraceTape, canonical
 from hexfare.solver import solve
 
@@ -46,6 +52,9 @@ class Scenario:
     duplicate_rate: float = 0.05
     offer_delay_us: int | None = None
     timer_delay_us: int = 0
+    movement: str = "linear"
+    surge: bool = False
+    price_elasticity: float = 0.5
 
     def __post_init__(self):
         integers = (
@@ -70,6 +79,10 @@ class Scenario:
             raise ValueError("delivery delays must be nonnegative")
         if any(not 0 <= p <= 1 for p in (self.offer_loss, self.decline_rate, self.duplicate_rate)):
             raise ValueError("fault probabilities must be between zero and one")
+        if self.movement not in {"static", "linear"} or type(self.surge) is not bool:
+            raise ValueError("invalid movement or surge policy")
+        if not 0 <= self.price_elasticity <= 5:
+            raise ValueError("price elasticity must be in [0,5]")
 
 
 class Recorder:
@@ -257,6 +270,26 @@ def simulate(scenario: Scenario, config: Config | None = None, *, mutation_id=No
         tape.close()
 
 
+def historical_recipe(workload, *, drivers=30, seed=42, config=None, surge=False):
+    from hexfare.data.trips import validate_workload
+
+    trips = validate_workload(workload)
+    scenario = Scenario(
+        seed=seed,
+        drivers=drivers,
+        riders=len(trips),
+        duration_us=workload["duration_us"],
+        surge=surge,
+    )
+    recipe = scenario_recipe(scenario, config)
+    return {
+        **recipe,
+        "kind": "historical",
+        "workload": workload,
+        "enabled_groups": [f"d{i:05}" for i in range(drivers)] + [t.request_id for t in trips],
+    }
+
+
 def run_scenario(recipe, *, capture_frames=False) -> dict:
     from hexfare.sim.recipe import actor_for, validate
 
@@ -269,6 +302,8 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
     sequence = 0
     frames = []
     next_frame = 0
+    motion, journeys, demand, pricing = {}, [], {}, []
+    controller, arrivals = Surge(), 0
 
     def schedule(at_us, event):
         nonlocal sequence
@@ -279,36 +314,171 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
         center, width = (40.755, 0.055) if axis == "lat" else (-73.985, 0.035)
         return center + (keyed(scenario.seed, identity, axis) - 0.5) * width
 
+    if recipe["kind"] == "historical":
+        trips = {t["request_id"]: t for t in recipe["workload"]["trips"]}
+    else:
+        trips = {}
+        for i in range(scenario.riders):
+            identity = f"r{i:06}"
+            lat, lon = position(identity, "lat"), position(identity, "lon")
+            angle = keyed(scenario.seed, identity, "bearing") * math.tau
+            distance = actor.config.speed_mps * scenario.trip_us / 1_000_000
+            trips[identity] = {
+                "request_id": identity,
+                "at_us": 1 + int(keyed(scenario.seed, identity, "arrival") * scenario.duration_us),
+                "pickup_lat": lat,
+                "pickup_lon": lon,
+                "dropoff_lat": lat + math.degrees(distance * math.cos(angle) / 6_371_000),
+                "dropoff_lon": lon
+                + math.degrees(
+                    distance * math.sin(angle) / (6_371_000 * math.cos(math.radians(lat)))
+                ),
+                "duration_us": scenario.trip_us,
+                "distance_m": distance,
+            }
+    frame_interval = max(
+        1_000_000,
+        math.ceil(
+            (
+                scenario.duration_us
+                + max((t["duration_us"] for t in trips.values()), default=0)
+                + actor.config.radius_m / actor.config.speed_mps * 1_000_000
+                + 60_000_000
+            )
+            / 120
+        ),
+    )
+    fleet_roots = []
     for i in range(scenario.drivers):
         identity = f"d{i:05}"
         if identity not in enabled:
             continue
-        schedule(0, Register(identity, position(identity, "lat"), position(identity, "lon")))
+        lat, lon = position(identity, "lat"), position(identity, "lon")
+        fleet_roots.append({"driver_id": identity, "lat": lat, "lon": lon})
+        schedule(0, Register(identity, lat, lon))
         schedule(
             1_000_000 + i * 1_000_000 // scenario.drivers,
-            Ping(identity, 1, 1, position(identity, "lat"), position(identity, "lon")),
+            Heartbeat(identity),
         )
-    for i in range(scenario.riders):
-        identity = f"r{i:06}"
+    for identity, trip in trips.items():
         if identity not in enabled:
             continue
-        at_us = 1 + int(keyed(scenario.seed, identity, "arrival") * scenario.duration_us)
-        event = Ride(identity, identity, position(identity, "lat"), position(identity, "lon"))
+        at_us = trip["at_us"]
+        event = Ride(identity, identity, trip["pickup_lat"], trip["pickup_lon"])
         schedule(at_us, event)
         if keyed(scenario.seed, identity, "duplicate") < scenario.duplicate_rate:
             schedule(at_us + 20_000, event)
+    if scenario.surge:
+        schedule(1_000_000, PriceTick())
+
+    def frame():
+        snapshot = actor.snapshot()
+        snapshot.pop("internal", None)
+        snapshot["stats"] = {
+            "drivers": len(actor.drivers),
+            "committed": len(actor.assignments),
+            "demand": len(demand),
+            "active": sum(a.status == "active" for a in actor.assignments.values()),
+            "idle": sum(
+                d.online
+                and not d.hold_id
+                and not d.assignment_id
+                and actor.now_us - d.seen_us <= actor.config.freshness_us
+                for d in actor.drivers.values()
+            ),
+        }
+        snapshot["drivers"] = snapshot["drivers"][:500]
+        visible = {d["driver_id"] for d in snapshot["drivers"]}
+        snapshot["holds"] = [h for h in snapshot["holds"] if h["driver_id"] in visible]
+        snapshot["assignments"] = [
+            a
+            for a in snapshot["assignments"]
+            if a["status"] == "active" and a["driver_id"] in visible
+        ]
+        needed = {a["request_id"] for a in snapshot["assignments"]}
+        needed.update(r["request_id"] for r in snapshot["requests"][-200:])
+        snapshot["requests"] = [r for r in snapshot["requests"] if r["request_id"] in needed]
+        snapshot["journeys"] = [
+            j.frame(actor.now_us) for identity, j in sorted(motion.items()) if identity in visible
+        ]
+        snapshot["multiplier"] = controller.multiplier
+        cells = sorted(
+            {value[2] for identity, value in actor.index.positions.items() if identity in visible}
+        )
+        snapshot["cells"] = [
+            {"id": hex(cell), "boundary": h3.cell_to_boundary(cell)} for cell in cells
+        ]
+        return snapshot
 
     fault_counts = Counter()
     while heap:
         at_us, _, event = heapq.heappop(heap)
         if len(recorder.tape) >= 2_000_000:
             recorder.fail(Violation("STORM", "two million event budget exceeded"), "harness")
+        if isinstance(event, PriceTick):
+            idle = sum(
+                d.online
+                and not d.hold_id
+                and not d.assignment_id
+                and at_us - d.seen_us <= actor.config.freshness_us
+                for d in actor.drivers.values()
+            )
+            multiplier = controller.tick(arrivals, idle, 1)
+            pricing.append(
+                {"at_us": at_us, "multiplier": multiplier, "arrivals": arrivals, "idle": idle}
+            )
+            arrivals = 0
+            if at_us + 1_000_000 <= scenario.duration_us:
+                schedule(at_us + 1_000_000, PriceTick())
+            continue
+        if isinstance(event, Ride) and event.request_id not in demand:
+            arrivals += 1
+            admitted = (
+                keyed(scenario.seed, event.request_id, "willingness")
+                < controller.multiplier**-scenario.price_elasticity
+            )
+            demand[event.request_id] = {
+                "at_us": at_us,
+                "multiplier": controller.multiplier,
+                "outcome": "pending" if admitted else "price_balked",
+            }
+        if isinstance(event, Ride) and demand[event.request_id]["outcome"] == "price_balked":
+            continue
+        if isinstance(event, Finish):
+            driver = actor.drivers[event.driver_id]
+            if driver.assignment_id != event.assignment_id:
+                continue
+            journey = motion.pop(driver.driver_id)
+            if scenario.movement == "linear":
+                recorder.apply(
+                    Ping(
+                        driver.driver_id,
+                        driver.session,
+                        driver.seq + 1,
+                        journey.dropoff_lat,
+                        journey.dropoff_lon,
+                    ),
+                    at_us,
+                )
+            event = Complete(driver.driver_id, driver.session, event.assignment_id)
+        heartbeat = isinstance(event, Heartbeat)
+        if heartbeat:
+            driver = actor.drivers[event.driver_id]
+            journey = motion.get(driver.driver_id)
+            lat, lon = (
+                journey.position(at_us)
+                if journey and scenario.movement == "linear"
+                else (driver.lat, driver.lon)
+            )
+            event = Ping(driver.driver_id, driver.session, driver.seq + 1, lat, lon)
         effects = recorder.apply(event, at_us)
-        if isinstance(event, Ping) and at_us < scenario.duration_us:
+        if heartbeat and (
+            at_us < scenario.duration_us or actor.drivers[event.driver_id].assignment_id
+        ):
             driver = actor.drivers[event.driver_id]
             schedule(
                 at_us + 1_000_000,
-                Ping(driver.driver_id, driver.session, event.seq + 1, driver.lat, driver.lon),
+                Heartbeat(driver.driver_id),
             )
         for effect in effects:
             if isinstance(effect, Schedule):
@@ -343,17 +513,40 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
             elif isinstance(effect, Send) and effect.kind == "Assigned":
                 data = effect.data
                 driver = actor.drivers[effect.actor_id]
-                # Include pickup occupancy. Eight seconds is only the in-trip duration.
-                schedule(
-                    at_us + data["pickup_ms"] * 1000 + scenario.trip_us,
-                    Complete(driver.driver_id, driver.session, data["assignment_id"]),
+                trip = trips[data["request_id"]]
+                pickup_us = at_us + data["pickup_ms"] * 1000
+                journey = Journey(
+                    data["assignment_id"],
+                    data["request_id"],
+                    driver.driver_id,
+                    at_us,
+                    pickup_us,
+                    pickup_us + trip["duration_us"],
+                    driver.lat,
+                    driver.lon,
+                    trip["pickup_lat"],
+                    trip["pickup_lon"],
+                    trip["dropoff_lat"],
+                    trip["dropoff_lon"],
                 )
-        if capture_frames and at_us >= next_frame:
-            frames.append(actor.snapshot())
-            next_frame = at_us + 1_000_000
+                motion[driver.driver_id] = journey
+                journeys.append(journey)
+                schedule(journey.end_us, Finish(driver.driver_id, journey.assignment_id))
+            elif isinstance(effect, Send) and effect.kind == "Result":
+                identity = effect.data.get("request_id")
+                if identity in demand and identity not in actor.requests:
+                    demand[identity]["outcome"] = effect.data["status"]
+        if (
+            capture_frames
+            and len(frames) < 119
+            and at_us >= next_frame
+            and (not heap or heap[0][0] > at_us)
+        ):
+            frames.append(frame())
+            next_frame = at_us + frame_interval
     recorder.finalize()
     if capture_frames:
-        frames.append(actor.snapshot())
+        frames.append(frame())
     counts = Counter(r.status for r in actor.requests.values())
     pickup = sorted(a.pickup_ms for a in actor.assignments.values())
     return {
@@ -370,7 +563,26 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
         "tape": recorder.tape,
         "trace_limits": recorder.tape.limits,
         "frames": frames,
+        "frame_interval_us": frame_interval,
         "final_state": actor.snapshot(),
+        "metrics": summarize(actor, demand, journeys, scenario.duration_us),
+        "workload_hash": hashlib.sha256(
+            canonical(
+                {
+                    "fleet": fleet_roots,
+                    "trips": [t for identity, t in trips.items() if identity in enabled],
+                }
+            )
+        ).hexdigest(),
+        "dataset": {k: v for k, v in recipe.get("workload", {}).items() if k != "trips"},
+        "demand": demand,
+        "pricing": pricing,
+        "movement_model": (
+            "straight-line pickup at configured speed; occupied leg uses trip duration; "
+            "idle waits at dropoff"
+            if scenario.movement == "linear"
+            else "static position control"
+        ),
     }
 
 

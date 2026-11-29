@@ -179,7 +179,7 @@ def _minimize(path, output, max_runs, max_seconds, candidate_seconds, workspace)
         "control_clean": control_clean,
         "control_required": control_required,
         "reduction_unit": "complete driver/request roots"
-        if recipe["kind"] == "synthetic"
+        if recipe["kind"] in {"synthetic", "historical"}
         else "complete directed operation groups",
         "original_groups": recipe["enabled_groups"],
         "retained_groups": groups,
