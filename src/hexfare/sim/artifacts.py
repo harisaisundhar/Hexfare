@@ -45,6 +45,9 @@ def save_bundle(root, execution, recipe=None, *, reduction=None):
         values["reduction.json"] = canonical(reduction)
     if not complete:
         values["capture_error.json"] = canonical(execution["capture_error"])
+    routing = recipe.get("routing") if recipe else execution.get("routing")
+    if routing is not None:
+        values["routing.json"] = canonical(routing)
     try:
         hashes = {}
         for name in [*values, "trace.jsonl"]:
@@ -98,7 +101,7 @@ def load_bundle(path):
         or manifest.get("complete") is not True
     ):
         raise ValueError("unsupported or incomplete failure bundle")
-    if set(manifest["files"]) not in (set(FILES), set(FILES) | {"reduction.json"}):
+    if not set(FILES) <= set(manifest["files"]) <= set(FILES) | {"reduction.json", "routing.json"}:
         raise ValueError("unknown or missing bundle files")
     data = {}
     for name, expected in manifest["files"].items():
@@ -147,7 +150,7 @@ def replay_bundle(path):
     manifest, data = load_bundle(path)
     ensure_compatible(manifest)
     recorder = Recorder(
-        actor_for(manifest["mutation_id"], manifest["config"]),
+        actor_for(manifest["mutation_id"], manifest["config"], data.get("routing.json")),
         trace_limits=manifest.get("trace_limits"),
     )
     try:
@@ -179,6 +182,16 @@ def _replay(manifest, data, recorder):
                 if not len(recorder.tape) or expected not in recorder.tape[-1].get("effects", []):
                     raise ValueError("solver observation has no preceding solve effect")
                 recorder.solve(Solve(**row["effect"]))
+            elif row.get("observation") == "routing":
+                if recorder.actor.routing is None:
+                    raise ValueError("routing observation requires a frozen road model")
+                recorder.route(
+                    row["start"],
+                    row["end"],
+                    row["request_id"],
+                    row["at_us"],
+                    required=row["required"],
+                )
             else:
                 recorder.apply(decode_event(row["event"]), row["at_us"])
         except CapturedFailure:
@@ -222,6 +235,7 @@ def captured_execution(failure):
         "config": asdict(recorder.actor.config),
         "recipe": recorder.recipe,
         "trace_limits": recorder.tape.limits,
+        "routing": recorder.actor.routing.spec if recorder.actor.routing else None,
     }
     if getattr(failure, "capture_error", None):
         result["capture_error"] = failure.capture_error

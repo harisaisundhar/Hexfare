@@ -31,8 +31,14 @@ plan is a research input; its HRW geographic handoff and TTL-only restart recove
 - A study inspector with run selection, replay seeking, driver trip phase, dynamic bounds, H3
   cells, source sampling disclosure and global counts distinct from rendered samples.
 - Live Prometheus counters/gauges and cumulative ingress-wait/transition histograms.
+- Frozen OSM-derived directed road graphs, segment snaps, one-way/turn-aware shortest-time costs
+  for greedy and batch matching, weighted road-path movement and explicit access connectors.
+- Graph/profile-bound replay and reduction, conservative restriction/coverage accounting, and
+  training/held-out slowdown calibration with conditional error/coverage receipts. No live traffic.
 
-The initial diagnostic checkpoint passed 18 focused tests; the current suite passes 24. The research workflow adds
+The diagnostic checkpoint passed 18 focused tests and the local lab checkpoint passed 24. Routing
+adds six focused cases for direction/snapping/turns, matching costs, movement/replay/reduction,
+search-budget capture and held-out target isolation. The research workflow adds
 normalization/DST/quality, historical movement/reduction, successful bundle integrity, paired study
 accounting, timeout receipts, scoped compatibility and telemetry acceptance cases. Official-data
 smoke retained 196 of 200 fetched rows and completed all eight paired arms with strict replay.
@@ -48,8 +54,8 @@ research or capacity measurements. Release verification is recorded in the
    fixed model and horizon; it makes no event-level or global-minimality claim. Infrastructure/solver
    exceptions and resource-budget observations are capture/replay-only reduction targets. Actor state and viewer frames have separate
    memory costs; trace limits do not imply a bound on total process memory.
-2. Modern zone-only/Parquet adapters with declared spatial uncertainty, road-network routing,
-   calibrated movement/driver behaviour and richer supply initialization.
+2. Modern zone-only/Parquet adapters with declared spatial uncertainty, richer road/conditional
+   restriction support, time-varying traffic, calibrated driver behaviour and supply initialization.
 3. Powered multi-window held-out experiments and calibrated price response. The implemented surge
    model is an explicit sensitivity experiment, not a finding about real rider economics.
 4. HDR/multi-process calibration and repeated 10K-socket measurements; no capacity headline yet.

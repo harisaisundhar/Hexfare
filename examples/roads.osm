@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Hexfare hand-authored fixture">
+  <node id="1" lat="40.750" lon="-73.990"/>
+  <node id="2" lat="40.750" lon="-73.989"><tag k="highway" v="traffic_signals"/></node>
+  <node id="3" lat="40.751" lon="-73.989"/>
+  <node id="4" lat="40.751" lon="-73.990"/>
+  <node id="5" lat="40.750" lon="-73.988"/>
+  <way id="10"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/><tag k="oneway" v="yes"/><tag k="maxspeed" v="15 mph"/></way>
+  <way id="20"><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/></way>
+  <way id="30"><nd ref="3"/><nd ref="4"/><tag k="highway" v="residential"/></way>
+  <way id="40"><nd ref="4"/><nd ref="1"/><tag k="highway" v="residential"/><tag k="oneway" v="yes"/></way>
+  <way id="50"><nd ref="2"/><nd ref="5"/><tag k="highway" v="residential"/></way>
+  <way id="60"><nd ref="1"/><nd ref="5"/><tag k="highway" v="service"/><tag k="access" v="private"/></way>
+  <relation id="100"><member type="way" ref="10" role="from"/><member type="node" ref="2" role="via"/><member type="way" ref="50" role="to"/><tag k="type" v="restriction"/><tag k="restriction" v="no_straight_on"/></relation>
+</osm>

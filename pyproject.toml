@@ -30,7 +30,7 @@ include = [
   "/src", "/tests", "/README.md", "/LICENSE", "/NOTICE", "/CONTRIBUTING.md",
   "/docs/DESIGN.md", "/docs/IMPLEMENTATION.md", "/pyproject.toml", "/uv.lock",
   "/docs/PROTOCOL.md", "/docs/plans",
-  "/docs/RESEARCH.md", "/examples",
+  "/docs/RESEARCH.md", "/docs/ROUTING.md", "/examples",
   "/.python-version",
 ]
 

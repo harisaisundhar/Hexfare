@@ -32,7 +32,10 @@ def _minimize(path, output, max_runs, max_seconds, candidate_seconds, workspace)
         raise ValueError("unsupported_reduction: bundle has no regenerable recipe")
     validate(recipe)
     target = manifest["fingerprint"]
-    if target["phase"] in {"solver", "capture", "harness"}:
+    if (
+        target["phase"] in {"solver", "capture", "harness", "routing"}
+        or target["check_id"] == "RoutingBudgetError"
+    ):
         raise ValueError("unsupported_reduction: infrastructure/resource failures are capture-only")
     deadline, runs = time.monotonic() + max_seconds, 0
     counts = {"TARGET": 0, "CLEAN": 0, "UNRESOLVED": 0}
@@ -61,9 +64,9 @@ def _minimize(path, output, max_runs, max_seconds, candidate_seconds, workspace)
         try:
             child = subprocess.run(
                 [sys.executable, "-m", "hexfare.sim.worker"],
-                input=json.dumps(
+                input=canonical(
                     {"recipe": candidate, "control": control, "trace_path": str(trial_path)}
-                ),
+                ).decode(),
                 text=True,
                 capture_output=True,
                 timeout=min(candidate_seconds, remaining),

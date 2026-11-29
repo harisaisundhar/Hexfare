@@ -20,3 +20,5 @@ jobs:
       - run: uv run hexfare sweep --seeds 20
       - run: uv run hexfare bugs
       - run: uv run hexfare research --policies greedy --seeds 1 --drivers 3 --riders 8 --seconds 10 --out artifacts/research-smoke
+      - run: uv run hexfare import-roads examples/roads.osm --out artifacts/roads.json
+      - run: uv run hexfare sim --road-graph artifacts/roads.json --drivers 2 --riders 4 --seconds 10 --bundle --out artifacts/road-smoke

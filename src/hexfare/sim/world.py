@@ -55,6 +55,7 @@ class Scenario:
     movement: str = "linear"
     surge: bool = False
     price_elasticity: float = 0.5
+    occupied_time: str = "observed"
 
     def __post_init__(self):
         integers = (
@@ -79,10 +80,12 @@ class Scenario:
             raise ValueError("delivery delays must be nonnegative")
         if any(not 0 <= p <= 1 for p in (self.offer_loss, self.decline_rate, self.duplicate_rate)):
             raise ValueError("fault probabilities must be between zero and one")
-        if self.movement not in {"static", "linear"} or type(self.surge) is not bool:
+        if self.movement not in {"static", "linear", "road"} or type(self.surge) is not bool:
             raise ValueError("invalid movement or surge policy")
         if not 0 <= self.price_elasticity <= 5:
             raise ValueError("price elasticity must be in [0,5]")
+        if self.occupied_time not in {"observed", "model"}:
+            raise ValueError("occupied time must be observed or model")
 
 
 class Recorder:
@@ -178,6 +181,36 @@ class Recorder:
             self.fail(Violation("LIVE", "requests remained unresolved after drain"), "finalize")
         if any(a.status == "active" for a in self.actor.assignments.values()):
             self.fail(Violation("LIVE_TRIP", "assignments remained active after drain"), "finalize")
+
+    def route(self, start, end, request_id, at_us, *, required=False):
+        try:
+            result = self.actor.routing.route(start, end)
+            if required and result is None:
+                raise Violation("ROAD_ROUTE", "committed pickup lost its frozen route")
+            return result
+        except Exception as exc:
+            self.failure = {
+                "category": "invariant" if isinstance(exc, Violation) else "exception",
+                "check_id": getattr(exc, "code", type(exc).__name__),
+                "check_version": 1,
+                "phase": "routing",
+                "operation_kind": "Route",
+                "subject_roots": {"request_id": request_id},
+                "detail": str(exc),
+            }
+            self._append(
+                {
+                    "at_us": at_us,
+                    "observation": "routing",
+                    "start": start,
+                    "end": end,
+                    "request_id": request_id,
+                    "required": required,
+                    "effects": None,
+                    "failure": self.failure,
+                }
+            )
+            raise CapturedFailure(self) from exc
 
     def solve(self, effect):
         try:
@@ -296,7 +329,12 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
     validate(recipe)
     scenario = Scenario(**recipe["scenario"])
     enabled = set(recipe["enabled_groups"])
-    actor = actor_for(recipe["mutation_id"], recipe["config"])
+    actor = actor_for(recipe["mutation_id"], recipe["config"], recipe.get("routing"))
+    routing = actor.routing
+    if (scenario.movement == "road") != (routing is not None):
+        raise ValueError("road movement requires its frozen matching model")
+    if routing is None and scenario.occupied_time == "model":
+        raise ValueError("modeled occupied duration requires a road model")
     recorder = Recorder(actor, recipe=recipe)
     heap = []
     sequence = 0
@@ -304,6 +342,7 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
     next_frame = 0
     motion, journeys, demand, pricing = {}, [], {}, []
     controller, arrivals = Surge(), 0
+    occupied_paths = {}
 
     def schedule(at_us, event):
         nonlocal sequence
@@ -311,6 +350,14 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
         heapq.heappush(heap, (at_us, sequence, event))
 
     def position(identity, axis):
+        if routing:
+            node = routing.spawn_nodes[
+                min(
+                    len(routing.spawn_nodes) - 1,
+                    int(keyed(scenario.seed, identity, "road-node") * len(routing.spawn_nodes)),
+                )
+            ]
+            return routing.nodes[node][0 if axis == "lat" else 1]
         center, width = (40.755, 0.055) if axis == "lat" else (-73.985, 0.035)
         return center + (keyed(scenario.seed, identity, axis) - 0.5) * width
 
@@ -336,6 +383,12 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
                 "duration_us": scenario.trip_us,
                 "distance_m": distance,
             }
+            if routing:
+                trips[identity]["dropoff_lat"] = position(identity + "-destination", "lat")
+                trips[identity]["dropoff_lon"] = position(identity + "-destination", "lon")
+                if (trips[identity]["dropoff_lat"], trips[identity]["dropoff_lon"]) == (lat, lon):
+                    alternatives = [p for _, p in sorted(routing.nodes.items()) if p != (lat, lon)]
+                    trips[identity]["dropoff_lat"], trips[identity]["dropoff_lon"] = alternatives[0]
     frame_interval = max(
         1_000_000,
         math.ceil(
@@ -387,7 +440,9 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
                 for d in actor.drivers.values()
             ),
         }
-        snapshot["drivers"] = snapshot["drivers"][:500]
+        visible_limit = 32 if routing else 500
+        snapshot["visible_driver_limit"] = visible_limit
+        snapshot["drivers"] = snapshot["drivers"][:visible_limit]
         visible = {d["driver_id"] for d in snapshot["drivers"]}
         snapshot["holds"] = [h for h in snapshot["holds"] if h["driver_id"] in visible]
         snapshot["assignments"] = [
@@ -432,7 +487,22 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
                 schedule(at_us + 1_000_000, PriceTick())
             continue
         if isinstance(event, Ride) and event.request_id not in demand:
-            arrivals += 1
+            trip = trips[event.request_id]
+            path = (
+                recorder.route(
+                    (trip["pickup_lat"], trip["pickup_lon"]),
+                    (trip["dropoff_lat"], trip["dropoff_lon"]),
+                    event.request_id,
+                    at_us,
+                )
+                if routing
+                else None
+            )
+            route_available = routing is None or path is not None
+            if route_available:
+                arrivals += 1
+            if path is not None:
+                occupied_paths[event.request_id] = path
             admitted = (
                 keyed(scenario.seed, event.request_id, "willingness")
                 < controller.multiplier**-scenario.price_elasticity
@@ -440,16 +510,23 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
             demand[event.request_id] = {
                 "at_us": at_us,
                 "multiplier": controller.multiplier,
-                "outcome": "pending" if admitted else "price_balked",
+                "outcome": "route_unavailable"
+                if not route_available
+                else "pending"
+                if admitted
+                else "price_balked",
             }
-        if isinstance(event, Ride) and demand[event.request_id]["outcome"] == "price_balked":
+        if isinstance(event, Ride) and demand[event.request_id]["outcome"] in {
+            "price_balked",
+            "route_unavailable",
+        }:
             continue
         if isinstance(event, Finish):
             driver = actor.drivers[event.driver_id]
             if driver.assignment_id != event.assignment_id:
                 continue
             journey = motion.pop(driver.driver_id)
-            if scenario.movement == "linear":
+            if scenario.movement != "static":
                 recorder.apply(
                     Ping(
                         driver.driver_id,
@@ -467,7 +544,7 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
             journey = motion.get(driver.driver_id)
             lat, lon = (
                 journey.position(at_us)
-                if journey and scenario.movement == "linear"
+                if journey and scenario.movement != "static"
                 else (driver.lat, driver.lon)
             )
             event = Ping(driver.driver_id, driver.session, driver.seq + 1, lat, lon)
@@ -515,19 +592,38 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
                 driver = actor.drivers[effect.actor_id]
                 trip = trips[data["request_id"]]
                 pickup_us = at_us + data["pickup_ms"] * 1000
+                occupied_path = occupied_paths.get(data["request_id"])
+                pickup_path = (
+                    recorder.route(
+                        (driver.lat, driver.lon),
+                        (trip["pickup_lat"], trip["pickup_lon"]),
+                        data["request_id"],
+                        at_us,
+                        required=True,
+                    )
+                    if routing
+                    else None
+                )
+                trip_us = (
+                    occupied_path.duration_us
+                    if occupied_path is not None and scenario.occupied_time == "model"
+                    else trip["duration_us"]
+                )
                 journey = Journey(
                     data["assignment_id"],
                     data["request_id"],
                     driver.driver_id,
                     at_us,
                     pickup_us,
-                    pickup_us + trip["duration_us"],
+                    pickup_us + trip_us,
                     driver.lat,
                     driver.lon,
                     trip["pickup_lat"],
                     trip["pickup_lon"],
                     trip["dropoff_lat"],
                     trip["dropoff_lon"],
+                    pickup_path,
+                    occupied_path,
                 )
                 motion[driver.driver_id] = journey
                 journeys.append(journey)
@@ -565,6 +661,16 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
         "frames": frames,
         "frame_interval_us": frame_interval,
         "final_state": actor.snapshot(),
+        "routing": recipe.get("routing"),
+        "routing_stats": dict(routing.stats) if routing else {},
+        "routing_model": {
+            "graph_hash": routing.spec["graph"]["graph_hash"],
+            "fingerprint": routing.fingerprint,
+            "profile": asdict(routing.profile),
+            "occupied_time": scenario.occupied_time,
+        }
+        if routing
+        else None,
         "metrics": summarize(actor, demand, journeys, scenario.duration_us),
         "workload_hash": hashlib.sha256(
             canonical(
@@ -578,7 +684,9 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
         "demand": demand,
         "pricing": pricing,
         "movement_model": (
-            "straight-line pickup at configured speed; occupied leg uses trip duration; "
+            "road-network paths; occupied duration: " + scenario.occupied_time
+            if routing
+            else "straight-line pickup at configured speed; occupied leg uses trip duration; "
             "idle waits at dropoff"
             if scenario.movement == "linear"
             else "static position control"
@@ -589,7 +697,9 @@ def run_scenario(recipe, *, capture_frames=False) -> dict:
 def replay(artifact: dict) -> dict:
     if artifact.get("schema_version") != 1:
         raise ValueError("unsupported replay schema")
-    recorder = Recorder(Dispatcher(Config(**artifact["config"])))
+    from hexfare.sim.recipe import actor_for
+
+    recorder = Recorder(actor_for(None, artifact["config"], artifact.get("routing")))
     try:
         return _replay_success(artifact, recorder)
     finally:

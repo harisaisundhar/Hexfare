@@ -1,6 +1,8 @@
 const $ = id => document.getElementById(id);
 const namespace = "http://www.w3.org/2000/svg";
 let state = null, selected = null, frames = [], frameIndex = 0, playing = true;
+let roadGraph = null;
+function routeLine(points) {return points.map(([lat,lon],i) => `${i ? "L" : "M"}${point(lat,lon).join(",")}`).join(" ");}
 const extent = { west: -74.01, east: -73.96, south: 40.72, north: 40.79 };
 function point(lat, lon) {
   return [(lon - extent.west) / (extent.east - extent.west) * 920,
@@ -72,8 +74,8 @@ function render(frame) {
       const [x,y] = point(driver.lat,driver.lon);
       const [px,py] = point(journey.pickup_lat,journey.pickup_lon);
       const [dx,dy] = point(journey.dropoff_lat,journey.dropoff_lon);
-      if (journey.phase === "pickup") group.append(svg("path", {d:`M${x},${y} L${px},${py}`,class:"route-pickup"}));
-      group.append(svg("path", {d: journey.phase === "pickup" ? `M${px},${py} L${dx},${dy}` : `M${x},${y} L${dx},${dy}`,class:"route-occupied"}));
+      if (journey.phase === "pickup") group.append(svg("path", {d:journey.pickup_geometry ? routeLine(journey.pickup_geometry) : `M${x},${y} L${px},${py}`,class:"route-pickup"}));
+      group.append(svg("path", {d:journey.occupied_geometry ? routeLine(journey.occupied_geometry) : journey.phase === "pickup" ? `M${px},${py} L${dx},${dy}` : `M${x},${y} L${dx},${dy}`,class:"route-occupied"}));
       group.append(svg("circle", {cx:dx,cy:dy,r:3,class:"destination"}));
       return group;
     }
@@ -96,6 +98,9 @@ function seek(index) {
 }
 function fitExtent() {
   let west=Infinity,east=-Infinity,south=Infinity,north=-Infinity;
+  for (const [,lat,lon] of roadGraph?.nodes ?? []) {
+    west=Math.min(west,lon);east=Math.max(east,lon);south=Math.min(south,lat);north=Math.max(north,lat);
+  }
   for (const frame of frames) {
     const points = [...frame.drivers,...frame.requests];
     for (const j of frame.journeys ?? []) points.push({lat:j.dropoff_lat,lon:j.dropoff_lon});
@@ -115,18 +120,34 @@ async function loadReplay(identity) {
   const artifact = await response.json();
   if (token !== loading) return;
   frames = artifact.frames;
+  roadGraph=artifact.routing?.graph ?? null;
   if (!frames?.length) throw new Error("Run has no recorded viewer frames");
   fitExtent();
+  const roadNodes=new Map((roadGraph?.nodes ?? []).map(([id,lat,lon]) => [id,[lat,lon]]));
+  const seen=new Set();
+  $("roads").replaceChildren(...(roadGraph?.edges ?? []).filter(([,a,b]) => {
+    const key=[Math.min(a,b),Math.max(a,b)].join(":"); if(seen.has(key))return false;seen.add(key);return true;
+  }).slice(0,5000).map(([,a,b]) => svg("path",{d:routeLine([roadNodes.get(a),roadNodes.get(b)]),class:"road"})));
+  $("travel-model").textContent=roadGraph ? "Directed road network · modeled travel times" : "Straight-line position proxy";
+  $("road-attribution").hidden=!roadGraph;
+  if(roadGraph) {
+    $("road-attribution").textContent=`${roadGraph.source.attribution} · ${roadGraph.source.license}`;
+    $("road-attribution").href=roadGraph.source.license==="ODbL-1.0" ? "https://www.openstreetmap.org/copyright" : "https://opensource.org/license/mit";
+  }
   const historical = Boolean(artifact.dataset?.dataset_hash);
+  $("data-note").textContent="";
   if (historical && !$("research").hidden) {
     const counts=artifact.dataset.counts;
     $("data-note").textContent=`Selected window: ${counts.retained} trips retained from ${counts.rows_scanned} rows; ${(counts.invalid_trip ?? 0)+(counts.invalid_timestamp ?? 0)} invalid. ` +
       (artifact.dataset.source.download ? "Ordered API prefix; this is not a complete-window sample." : "Imported local CSV; see source receipt for selection details.");
   }
+  if (roadGraph && !$("research").hidden) {
+    $("data-note").textContent += ` Road coverage: ${artifact.metrics.outcomes.route_unavailable ?? 0} / ${artifact.metrics.demand} potential occupied trips unavailable. No distance-proxy fallback.`;
+  }
   $("connection").textContent = historical ? "HISTORICAL DEMAND · MODELED FLEET" : "SYNTHETIC REPLAY";
   $("run").textContent = `Seed ${artifact.scenario.seed} · ${artifact.config.policy} · ${artifact.scenario.surge ? "surge sensitivity" : "fixed price"} · ${artifact.trace_hash.slice(0,16)}`;
   $("map-title").textContent = historical ? "NYC · historical demand" : "NYC · synthetic demand";
-  $("model-note").textContent = "Straight-line movement · sampled frames · shows up to 500 drivers / recent requests";
+  $("model-note").textContent = roadGraph ? `Road paths · slowdown ${artifact.routing_model.profile.slowdown.toFixed(2)} · occupied ${artifact.scenario.occupied_time} time · view ≤32 vehicles · no live traffic` : "Straight-line movement · sampled frames · shows up to 500 drivers / recent requests";
   $("transport").hidden=false; $("seek").max=frames.length-1;
   seek(0);
 }

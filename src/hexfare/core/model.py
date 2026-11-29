@@ -12,8 +12,15 @@ class Config:
     batch_window_us: int = 500_000
     batch_limit: int = 256
     candidate_limit: int = 32
+    routing_hash: str | None = None
 
     def __post_init__(self):
+        if self.routing_hash is not None and (
+            not isinstance(self.routing_hash, str)
+            or len(self.routing_hash) != 64
+            or any(c not in "0123456789abcdef" for c in self.routing_hash)
+        ):
+            raise ValueError("routing_hash must identify a frozen road model")
         if not (0 < self.radius_m <= 20_000 and 0 < self.speed_mps <= 100):
             raise ValueError("radius/speed outside supported range")
         if self.policy not in {"greedy", "batch"}:

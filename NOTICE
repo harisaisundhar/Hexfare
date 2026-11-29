@@ -16,3 +16,8 @@ mean their implementations, data or findings are included or reproduced by this 
 
 Engineering influences: SeedKV's shared-core/replay discipline, FoundationDB simulation,
 TigerBeetle's invariant checks, H3 spatial indexing, and SciPy assignment methods.
+
+Optional OSM road extracts and derived graphs are not bundled. They retain OpenStreetMap
+contributors' attribution and ODbL-1.0 notices: https://www.openstreetmap.org/copyright
+examples/roads.osm and examples/road-trips.csv are hand-authored MIT fixtures, not OSM downloads
+or measured travel-time observations. The road inspector displays the selected data attribution.

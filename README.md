@@ -122,6 +122,23 @@ Use it with `import-tlc` and `--seconds 120`. Successful research bundles stream
 from at most 120 sampled viewer frames. New output directories are required to preserve evidence.
 For the complete protocol, artifact layout and interpretation rules, read [RESEARCH.md](docs/RESEARCH.md).
 
+## Route on roads
+
+```sh
+uv run hexfare import-roads examples/roads.osm --out data/cache/roads.json
+uv run hexfare sim --road-graph data/cache/roads.json --drivers 3 --riders 8 --seconds 30 \
+  --bundle --out artifacts/road-run
+uv run hexfare replay artifacts/road-run
+uv run hexfare view artifacts/road-run
+```
+
+Matching costs and movement use the same frozen directed graph. The model includes segment snaps,
+one-way detours, supported turns and explicit speed/signal/turn assumptions. Unavailable routes
+remain unavailable. `historical` and `research` accept the same road options; `calibrate-travel`
+fits a graph-bound slowdown profile using separate training and held-out trips. The supplied road
+fixtures are hand-authored. See [ROUTING.md](docs/ROUTING.md) for real OSM import/fetch, attribution,
+calibration commands and coverage limits. These are frozen research travel-time models, not live traffic.
+
 ## Exercise real sockets
 
 Start a clean server, then run the bounded generator in another terminal:
@@ -150,7 +167,7 @@ transition-time histograms, queue depth and slow-consumer disconnects.
 The index starts with a conservative occupied-cell scan, and travel time uses a haversine/speed
 proxy. Historical occupied duration is retained while straight-line positions interpolate between
 pickup and drop-off. Idle drivers wait at their last destination. Surge experiments expose their
-behavioural assumptions. Road routing, richer fault models, large-scale calibration, distributed
+behavioural assumptions. Time-varying traffic, richer fault models, large-scale calibration, distributed
 ownership and durable recovery remain separate extensions.
 
 Generated traces/results live in ignored `artifacts/`. Existing `docs/research/` records prior

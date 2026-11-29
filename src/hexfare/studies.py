@@ -11,6 +11,7 @@ from hexfare.core.model import Config
 from hexfare.data.trips import load_workload
 from hexfare.provenance import provenance
 from hexfare.sim.metrics import quantiles
+from hexfare.sim.trace import canonical
 from hexfare.sim.world import Scenario, historical_recipe, keyed, scenario_recipe
 from hexfare.storage import write_json
 
@@ -71,6 +72,9 @@ def research(
     seconds=120,
     policies=("greedy", "batch"),
     run_seconds=120,
+    graph=None,
+    travel_profile=None,
+    occupied_time=None,
 ):
     if not 1 <= seeds <= 20 or not 1 <= len(policies) <= 2 or len(set(policies)) != len(policies):
         raise ValueError("invalid research replicate/policy budget")
@@ -124,6 +128,21 @@ def research(
         ],
     }
     write_json(output / "report.json", report)
+    if graph is not None:
+        if occupied_time == "model" or (occupied_time is None and workloads == [None]):
+            report["assumptions"][2] = (
+                "Occupied duration follows the frozen road profile; "
+                "observations remain source provenance."
+            )
+        report["assumptions"][1] = (
+            "Frozen directed roads and bounded connectors; "
+            "explicit speed/turn profile, no live traffic."
+        )
+        report["assumptions"] += [
+            "Unavailable routes remain in outcomes; surge pressure counts routable demand.",
+            "Fleet/synthetic endpoints use graph nodes; historical endpoints are unchanged.",
+            "The frozen map snapshot is not a reconstruction of historical road conditions.",
+        ]
     try:
         for window, workload in enumerate(workloads):
             for seed in range(seeds):
@@ -145,13 +164,19 @@ def research(
                             surge=surge,
                         )
                         recipe = scenario_recipe(scenario, config)
+                    if graph is not None:
+                        from hexfare.routing.road import bind_routing
+
+                        recipe = bind_routing(
+                            recipe, graph, travel_profile, occupied_time=occupied_time
+                        )
                     pair_id = f"window-{window:02}-seed-{seed:02}"
                     identity = f"{pair_id}-{arm}"
                     run_path = output / "runs" / identity
                     try:
                         child = subprocess.run(
                             [sys.executable, "-m", "hexfare.sim.study_worker"],
-                            input=json.dumps({"recipe": recipe, "output": str(run_path)}),
+                            input=canonical({"recipe": recipe, "output": str(run_path)}).decode(),
                             capture_output=True,
                             text=True,
                             timeout=run_seconds,

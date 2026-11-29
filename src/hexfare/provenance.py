@@ -28,7 +28,7 @@ def provenance() -> dict:
             digest.update(name.encode())
             digest.update(b"\0")
             digest.update(content)
-            if name.startswith(("core/", "geo/")) or name in execution_modules:
+            if name.startswith(("core/", "geo/", "routing/")) or name in execution_modules:
                 execution.update(name.encode() + b"\0" + content)
     dependencies = {}
     for name in ("hexfare", "h3", "scipy", "numpy", "websockets"):

@@ -15,8 +15,9 @@ The [TLC catalog](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page) 
 are the authoritative schema references; TLC disclaims the accuracy of vendor-reported records.
 
 `import-tlc` also accepts local CSV using `pickup_datetime`/`dropoff_datetime` or their `tpep_`
-aliases. It requires actual coordinate columns. Zone-only Parquet ingestion and road routing are
-outside this release. Reconstructed centroids must never be described as measured pickup GPS.
+aliases. It requires actual coordinate columns. Zone-only Parquet ingestion remains outside this
+release. Reconstructed centroids must never be described as measured pickup GPS. The optional
+[road-network model](ROUTING.md) imports frozen OSM XML independently of the demand source.
 
 Naive timestamps are New York local time; ambiguous DST folds and nonexistent spring-forward
 times are rejected. Explicit offsets disambiguate local CSV input. Fetch windows stay within the
@@ -46,6 +47,10 @@ occupied leg to the recorded destination. Pickup duration uses the configured ha
 occupied duration uses the historical observation. Synthetic studies use seeded destinations and
 declared synthetic trip duration. Linear interpolation describes a position proxy, not a road path.
 
+With a road model, both legs follow weighted directed road paths; historical occupied duration
+still defaults to the observation. Model duration is an explicit alternative. Road eligibility,
+source/license, connector limits and conditional calibration coverage accompany the run.
+
 Driver heartbeats compute position at delivery time. A final location ping places the driver at
 dropoff before completion makes it available again. Idle drivers remain at their destination.
 Arrivals stop at the fixed horizon; busy drivers continue reporting until their trips drain.
@@ -54,6 +59,7 @@ The simulator does not learn future demand to reposition supply.
 Viewer sampling is independently bounded to 120 frames, 500 visible drivers and recent/active
 requests. Global counters remain distinct from the rendered sample. H3 outlines show occupied
 eligible-driver index cells. The full ingress trace, not the sampled map, is the execution evidence.
+Road mode lowers the visible-driver cap to 32 to bound sampled route geometry.
 
 ## Paired studies
 
@@ -117,6 +123,6 @@ artifact compatibility checks remain mandatory before treating results as compar
 
 The local single-authority workflow is an implemented research instrument. Scientific conclusions
 still require suitable data, calibrated models and an adequately powered preregistered protocol.
-Modern zone-data adapters, road networks, larger fault corpora, formal/reference-model checks,
+Modern zone-data adapters, regional/time-varying road models, larger fault corpora, formal/reference-model checks,
 multi-process/HDR capacity calibration and durable interrupted-run journals are extensions.
 Distributed ownership, replication and recovery of live assignments are separate system releases.

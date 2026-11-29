@@ -16,8 +16,35 @@ def brief(result: dict) -> dict:
     return {
         k: v
         for k, v in result.items()
-        if k not in {"tape", "frames", "final_state", "demand", "pricing"}
+        if k not in {"tape", "frames", "final_state", "demand", "pricing", "routing"}
     }
+
+
+def road_model(args):
+    from hexfare.routing.calibrate import calibrated_profile
+    from hexfare.routing.graph import load_graph
+    from hexfare.routing.road import Profile
+
+    if not args.road_graph:
+        if (
+            args.travel_profile
+            or args.slowdown is not None
+            or args.max_snap_m is not None
+            or args.occupied_time
+        ):
+            raise ValueError("road travel options require --road-graph")
+        return None, None
+    graph = load_graph(args.road_graph)
+    if args.travel_profile:
+        if args.slowdown is not None or args.max_snap_m is not None:
+            raise ValueError("a calibrated profile cannot be silently overridden")
+        profile = calibrated_profile(json.loads(Path(args.travel_profile).read_text()), graph)
+    else:
+        profile = Profile(
+            slowdown=1 if args.slowdown is None else args.slowdown,
+            max_snap_m=80 if args.max_snap_m is None else args.max_snap_m,
+        )
+    return graph, profile
 
 
 def parser() -> argparse.ArgumentParser:
@@ -84,6 +111,14 @@ def parser() -> argparse.ArgumentParser:
         cmd = commands.add_parser(name, help=help_text)
         if name == "import-tlc":
             cmd.add_argument("path")
+        else:
+            cmd.add_argument(
+                "--bbox",
+                type=float,
+                nargs=4,
+                metavar=("WEST", "SOUTH", "EAST", "NORTH"),
+                help="require both endpoints inside the requested region",
+            )
         cmd.add_argument(
             "--start", required=True, help="NY local time or an ISO timestamp with offset"
         )
@@ -118,6 +153,30 @@ def parser() -> argparse.ArgumentParser:
     )
     study.add_argument("--run-seconds", type=float, default=120)
     study.add_argument("--out", default="artifacts/study")
+    for cmd in (sim, historical, study):
+        cmd.add_argument("--road-graph", help="frozen normalized motor graph")
+        cmd.add_argument("--travel-profile", help="graph-bound calibration receipt")
+        cmd.add_argument("--slowdown", type=float, help="explicit road-time multiplier [1,10]")
+        cmd.add_argument(
+            "--max-snap-m", type=float, help="maximum explicit access connector distance"
+        )
+        cmd.add_argument("--occupied-time", choices=["observed", "model"])
+    roads = commands.add_parser("import-roads", help="normalize a bounded OSM XML motor graph")
+    roads.add_argument("path")
+    roads.add_argument("--out", required=True)
+    fetch_roads = commands.add_parser("fetch-roads", help="fetch a small OSM XML extract")
+    fetch_roads.add_argument(
+        "--bbox", type=float, nargs=4, required=True, metavar=("WEST", "SOUTH", "EAST", "NORTH")
+    )
+    fetch_roads.add_argument("--out", required=True)
+    fetch_roads.add_argument("--source", choices=["roads", "map"], default="roads")
+    calibration = commands.add_parser(
+        "calibrate-travel", help="fit slowdown on training trips and report held-out error"
+    )
+    calibration.add_argument("--road-graph", required=True)
+    calibration.add_argument("--dataset", required=True)
+    calibration.add_argument("--seed", type=int, default=0)
+    calibration.add_argument("--out", required=True)
     return root
 
 
@@ -137,7 +196,34 @@ def main() -> None:
                 movement=args.movement,
                 surge=args.surge,
             )
-            if args.bundle:
+            graph, profile = road_model(args)
+            if graph is not None:
+                from hexfare.routing.road import bind_routing
+                from hexfare.sim.world import run_scenario, scenario_recipe
+
+                if args.movement == "static":
+                    raise ValueError("road routing requires road movement; omit --movement static")
+                recipe = bind_routing(
+                    scenario_recipe(
+                        scenario, Config(policy=args.policy), mutation_id=args.mutation
+                    ),
+                    graph,
+                    profile,
+                    occupied_time=args.occupied_time,
+                )
+                if args.bundle:
+                    from hexfare.sim.runs import run_to_directory
+
+                    result = run_to_directory(recipe, args.out)
+                else:
+                    result = run_scenario(recipe, capture_frames=True)
+                    tape = result["tape"]
+                    try:
+                        result["tape"] = list(tape)
+                        write_json(args.out, result)
+                    finally:
+                        tape.close()
+            elif args.bundle:
                 from hexfare.sim.runs import run_to_directory
                 from hexfare.sim.world import scenario_recipe
 
@@ -174,7 +260,13 @@ def main() -> None:
 
             print(
                 json.dumps(
-                    fetch_tlc(args.out, start=args.start, seconds=args.seconds, limit=args.limit),
+                    fetch_tlc(
+                        args.out,
+                        start=args.start,
+                        seconds=args.seconds,
+                        limit=args.limit,
+                        bbox=args.bbox,
+                    ),
                     indent=2,
                 )
             )
@@ -198,10 +290,16 @@ def main() -> None:
                 config=Config(policy=args.policy),
                 surge=args.surge,
             )
+            graph, profile = road_model(args)
+            if graph is not None:
+                from hexfare.routing.road import bind_routing
+
+                recipe = bind_routing(recipe, graph, profile, occupied_time=args.occupied_time)
             print(json.dumps(run_to_directory(recipe, args.out), indent=2))
         elif args.command == "research":
             from hexfare.studies import research
 
+            graph, profile = road_model(args)
             result = research(
                 args.out,
                 datasets=args.dataset,
@@ -211,10 +309,43 @@ def main() -> None:
                 seconds=args.seconds,
                 policies=args.policies,
                 run_seconds=args.run_seconds,
+                graph=graph,
+                travel_profile=profile,
+                occupied_time=args.occupied_time,
             )
             print(json.dumps({k: v for k, v in result.items() if k != "runs"}, indent=2))
             if result["status"] != "complete":
                 raise SystemExit(130 if result["status"] == "interrupted" else 1)
+        elif args.command == "import-roads":
+            from hexfare.routing.graph import import_osm
+
+            graph = import_osm(args.path)
+            write_json(args.out, graph)
+            print(
+                json.dumps(
+                    {
+                        "graph_hash": graph["graph_hash"],
+                        "nodes": len(graph["nodes"]),
+                        "directed_edges": len(graph["edges"]),
+                        "import_counts": graph["import_counts"],
+                    },
+                    indent=2,
+                )
+            )
+        elif args.command == "fetch-roads":
+            from hexfare.routing.graph import fetch_osm
+
+            print(json.dumps(fetch_osm(args.out, args.bbox, source=args.source), indent=2))
+        elif args.command == "calibrate-travel":
+            from hexfare.data.trips import load_workload
+            from hexfare.routing.calibrate import calibrate
+            from hexfare.routing.graph import load_graph
+
+            result = calibrate(
+                load_graph(args.road_graph), load_workload(args.dataset), seed=args.seed
+            )
+            write_json(args.out, result)
+            print(json.dumps(result, indent=2))
         elif args.command == "minimize":
             from hexfare.sim.minimize import minimize
 

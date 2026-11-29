@@ -205,7 +205,7 @@ def normalize(path, *, start, seconds=600, limit=1000):
     return workload
 
 
-def fetch_tlc(output, *, start, seconds=600, limit=1000):
+def fetch_tlc(output, *, start, seconds=600, limit=1000, bbox=None):
     """Fetch an explicitly bounded slice from the official 2015 coordinate archive."""
     origin = local_time(start)
     if not 1 <= limit <= MAX_TRIPS or not 0 < seconds <= 86400:
@@ -228,6 +228,16 @@ def fetch_tlc(output, *, start, seconds=600, limit=1000):
         "$limit": str(limit),
     }
     url = SOURCE + "?" + urllib.parse.urlencode(query)
+    if bbox is not None:
+        west, south, east, north = bbox
+        if not (-74.3 <= west < east <= -73.5 and 40.4 <= south < north <= 41.1):
+            raise ValueError("TLC fetch bounds must be inside supported NYC bounds")
+        for prefix in ("pickup", "dropoff"):
+            query["$where"] += (
+                f" AND {prefix}_latitude >= {south} AND {prefix}_latitude <= {north}"
+                f" AND {prefix}_longitude >= {west} AND {prefix}_longitude <= {east}"
+            )
+        url = SOURCE + "?" + urllib.parse.urlencode(query)
     output = Path(output)
     if output.exists():
         raise ValueError("fetch output must be a new CSV path")
@@ -262,6 +272,7 @@ def fetch_tlc(output, *, start, seconds=600, limit=1000):
             "retrieved_utc": datetime.now(UTC).isoformat(),
             "row_limit": limit,
             "selection": "ordered API prefix; may truncate the requested window",
+            "bbox": list(bbox) if bbox is not None else None,
         }
         output.with_suffix(".source.json").write_bytes(canonical(receipt) + b"\n")
         return receipt

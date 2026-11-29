@@ -21,14 +21,18 @@ from hexfare.core.events import (
     Timer,
 )
 from hexfare.core.model import Assignment, Config, Driver, Hold, Request, record
+from hexfare.core.travel import TravelModel
 from hexfare.geo.index import SpatialIndex, validate_position
 
 TERMINAL = frozenset({"committed", "no_supply", "cancelled", "deadline_exceeded", "unavailable"})
 
 
 class Dispatcher:
-    def __init__(self, config: Config | None = None):
+    def __init__(self, config: Config | None = None, *, routing: TravelModel | None = None):
         self.config = config or Config()
+        if self.config.routing_hash != getattr(routing, "fingerprint", None):
+            raise ValueError("dispatch routing model differs from configuration")
+        self.routing = routing
         self.drivers: dict[str, Driver] = {}
         self.requests: dict[str, Request] = {}
         self.holds: dict[str, Hold] = {}
@@ -168,12 +172,20 @@ class Dispatcher:
             self._search(req)
 
     def _candidates(self, req: Request) -> list[tuple[int, str]]:
-        return [
-            (round(mm / self.config.speed_mps), identity)
-            for mm, identity in self.index.query(req.lat, req.lon, self.config.radius_m)
-            if identity not in req.attempted
-            and self.now_us - self.drivers[identity].seen_us <= self.config.freshness_us
-        ]
+        result = []
+        for mm, identity in self.index.query(req.lat, req.lon, self.config.radius_m):
+            driver = self.drivers[identity]
+            if identity in req.attempted or self.now_us - driver.seen_us > self.config.freshness_us:
+                continue
+            if self.routing is None:
+                cost = round(mm / self.config.speed_mps)
+            else:
+                route = self.routing.route((driver.lat, driver.lon), (req.lat, req.lon))
+                if route is None:
+                    continue
+                cost = (route.duration_us + 999) // 1000
+            result.append((cost, identity))
+        return result
 
     def _search(self, req: Request) -> None:
         if req.status in TERMINAL or req.hold_id:

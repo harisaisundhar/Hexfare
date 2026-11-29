@@ -112,7 +112,7 @@ def run_to_directory(recipe, output, *, capture_frames=True):
         return {
             k: v
             for k, v in result.items()
-            if k not in {"tape", "frames", "final_state", "demand", "pricing"}
+            if k not in {"tape", "frames", "final_state", "demand", "pricing", "routing"}
         } | {"path": str(path), "verified": verification["verified"]}
     finally:
         result["tape"].close()

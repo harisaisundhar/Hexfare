@@ -88,3 +88,16 @@ Paired studies hold potential trips and initial fleet fixed, regenerate policy-d
 supervise arms with wall deadlines, replay successful bundles and preserve partial failure receipts.
 The price response is uncalibrated; small synthetic or historical-prefix runs support functional
 acceptance only. See [the research protocol](RESEARCH.md) for artifact and interpretation contracts.
+
+## Road travel binding
+
+The optional deterministic `TravelModel` port binds a frozen graph/profile fingerprint to the
+dispatcher configuration. H3/chord radius remains an eligibility prefilter; greedy and batch
+costs use directed shortest travel time. Unavailable routes never inherit a distance/speed cost.
+Graph loading and network acquisition occur outside the core. Bounded caches do not change answers.
+
+Segment snapping preserves directed partial edges; turn-state Dijkstra accounts for incoming way,
+supported restrictions, assumed speeds and signal/turn delays. Movement uses the same road paths.
+The profile is static, avoiding unvalidated time-dependent traffic assumptions. Unsupported rules
+reduce coverage conservatively. See [ROUTING.md](ROUTING.md) for limits, source provenance,
+calibration separation and the distinction between observed occupied time and modeled pickup ETA.

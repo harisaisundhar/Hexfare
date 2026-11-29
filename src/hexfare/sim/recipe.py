@@ -43,13 +43,17 @@ def directed(case: str, padding: int = 6) -> dict:
     }
 
 
-def actor_for(mutation_id, config):
+def actor_for(mutation_id, config, routing=None):
     from hexfare.sim.bugs import ExpiredAccept, UnfencedSession
 
     registry = {None: Dispatcher, "expired_accept": ExpiredAccept, "stale_session": UnfencedSession}
     if mutation_id not in registry:
         raise ValueError("unknown mutation ID")
-    return registry[mutation_id](Config(**config))
+    if routing is not None:
+        from hexfare.routing.road import RoadRouter
+
+        routing = RoadRouter(routing)
+    return registry[mutation_id](Config(**config), routing=routing)
 
 
 def validate(recipe):
@@ -61,7 +65,14 @@ def validate(recipe):
         raise ValueError("unsupported reduction recipe")
     if recipe["mutation_id"] not in {None, *CASES}:
         raise ValueError("unknown mutation ID")
-    Config(**recipe["config"])
+    config = Config(**recipe["config"])
+    if config.routing_hash:
+        from hexfare.routing.road import RoadRouter
+
+        if RoadRouter(recipe.get("routing", {})).fingerprint != config.routing_hash:
+            raise ValueError("recipe road model fingerprint mismatch")
+    elif recipe.get("routing") is not None:
+        raise ValueError("unbound road model")
     enabled = recipe["enabled_groups"]
     if not isinstance(enabled, list) or any(not isinstance(g, str) for g in enabled):
         raise ValueError("invalid root mask")
@@ -115,7 +126,9 @@ def evaluate(recipe: dict, *, control=False, materialize=True) -> dict:
 def _directed(recipe):
     roots = recipe["roots"]
     enabled = set(recipe["enabled_groups"])
-    recorder = Recorder(actor_for(recipe["mutation_id"], recipe["config"]), recipe=recipe)
+    recorder = Recorder(
+        actor_for(recipe["mutation_id"], recipe["config"], recipe.get("routing")), recipe=recipe
+    )
     outcome = "CLEAN"
     try:
         for _, root in sorted(enumerate(roots), key=lambda pair: (pair[1]["at_us"], pair[0])):
