@@ -6,6 +6,10 @@ A ride-dispatch lab where bad timing leaves good evidence. Run a city, inject a 
 and trace a ride from offer to commitment. One dispatch core powers both a deterministic
 simulator and a durable local cluster.
 
+![Animated visualization of a seeded city and verified expired-hold failure replay](docs/assets/demo.gif)
+
+<sub>Recorded simulation frames and a verified failure replay, condensed for this demo.</sub>
+
 Python 3.13+ · Research alpha · [MIT](LICENSE)
 
 [Quick start](#quick-start) · [Architecture](#architecture) · [Pick a route](#pick-a-route) · [The receipts](#the-receipts) · [Contribute](CONTRIBUTING.md)
@@ -118,5 +122,5 @@ The cluster runs on **one machine with shared SQLite**. Replicated storage, mach
 recovery and public authentication are future work. Exact replay requires compatible
 code and dependencies.
 
-Bug reports welcome. Replays especially. Start with [contributing](CONTRIBUTING.md),
+Bug reports welcome. Replays especially. See the [roadmap issue](https://github.com/harisaisundhar/Hexfare/issues/1), start with [contributing](CONTRIBUTING.md),
 explore the [dispatch core](src/hexfare/core/dispatch.py), or bring a reproducible failure.

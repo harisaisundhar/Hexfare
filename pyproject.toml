@@ -29,7 +29,7 @@ packages = ["src/hexfare"]
 [tool.hatch.build.targets.sdist]
 include = [
   "/src", "/tests", "/README.md", "/LICENSE", "/NOTICE", "/CONTRIBUTING.md",
-  "/docs/DESIGN.md", "/docs/IMPLEMENTATION.md", "/pyproject.toml", "/uv.lock",
+  "/docs/DESIGN.md", "/docs/assets", "/pyproject.toml", "/uv.lock",
   "/docs/PROTOCOL.md", "/docs/plans",
   "/docs/RESEARCH.md", "/docs/ROUTING.md", "/examples",
   "/results/phase2",
