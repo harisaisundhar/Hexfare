@@ -75,7 +75,10 @@ polish and promotion follow the verified distributed implementation.
   establish cross-shard matching or automatic failover.
 - [x] Kill an authority after a durable accept and before delivery; recover it with
   the same assignment. Inject a stale owner and verify it cannot publish a new commit.
-- [ ] Extend downtime coverage for hold/deadline progress and ambiguous client timeouts.
+- [x] A real worker kill with a pending hold preserves deadline progress through
+  downtime; recovery produces `deadline_exceeded`. Suspending a worker with SIGSTOP
+  causes a bounded IPC timeout and process termination, preserving the uncertain
+  operation boundary for replay. Further randomized schedules belong to the fault campaign.
 - [ ] Add deterministic multi-shard fault simulation, portable replay artifacts, and
   a focused integration matrix for partition, restart, handoff and clock discontinuity.
 - [ ] Profile the cluster path, document capacity impact and release scope; update

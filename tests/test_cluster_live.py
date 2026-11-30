@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import signal
 
 import pytest
 
@@ -218,5 +220,47 @@ def test_kill_after_accept_before_client_delivery(tmp_path):
             assert not proof["retired"]
         finally:
             await recovered.close()
+
+    asyncio.run(exercise())
+
+
+def test_deadline_expires_across_worker_downtime(tmp_path):
+    async def exercise():
+        path = tmp_path / "cluster.sqlite3"
+        worker = Worker(path, "s0", lambda *_: None)
+        await worker.start()
+        try:
+            await worker.command(Register("d", 40.75, -73.98))
+            await worker.command(Ride("deadline", "r", 40.75, -73.98, 100_000))
+            worker.process.kill()
+        finally:
+            await worker.close()
+        await asyncio.sleep(0.15)
+        effects = []
+        recovered = Worker(path, "s0", lambda _, batch: effects.extend(batch))
+        await recovered.start()
+        try:
+            await recovered.call("pending", audience="rider", actor_id="r")
+            assert any(e["data"].get("status") == "deadline_exceeded" for e in effects)
+        finally:
+            await recovered.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="requires POSIX process suspension")
+def test_peer_pause_times_out_and_terminates_worker(tmp_path):
+    async def exercise():
+        worker = Worker(tmp_path / "cluster.sqlite3", "s0", lambda *_: None)
+        await worker.start()
+        try:
+            os.kill(worker.process.pid, signal.SIGSTOP)
+            with pytest.raises(TimeoutError):
+                await worker.candidate(40.75, -73.98)
+            # SIGTERM is deferred for a suspended process; resume it for cleanup.
+            os.kill(worker.process.pid, signal.SIGCONT)
+        finally:
+            await worker.close()
+        assert not worker.process.is_alive()
 
     asyncio.run(exercise())
