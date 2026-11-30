@@ -15,9 +15,10 @@ workers retain these separately from their own runtime metadata and reject a cha
 during fleet setup. `Pong` echoes the ping `seq` and the server's `applied_seq`; benchmark RTT
 samples count only acknowledged applied sequences. These additive fields preserve version 1.
 `Hello.authority_epoch` is an integer for the optional durable authority and `null` for
-ephemeral serving. In durable mode, `ephemeral` is false. The current clients use the
-run ID for reconnect isolation; full client-side epoch fencing awaits the distributed
-peer protocol.
+ephemeral serving. In durable mode, `ephemeral` is false. Every durable outbound frame
+also carries `run_id`, `shard_id`, `authority_epoch` and `placement_version`. The reference
+client can retain an `AuthorityFence` across reconnects and reject older placement/epoch
+frames. Endpoint discovery and the peer protocol remain pending.
 
 Dedicated benchmark processes disable transport keepalive pings because they exercise the
 application GPS/Pong cadence directly. Normal serving retains transport keepalives. Warmup

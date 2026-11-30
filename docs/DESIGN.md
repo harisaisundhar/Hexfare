@@ -73,6 +73,8 @@ geographic handoff; durable commitments and reconciliation precede restart safet
 The optional Phase 3 durable mode now replays a local SQLite ingress prefix and restores pending
 timers. An explicit takeover increments a shard epoch before replay; old writers fail closed on
 their next append. Clients reconnect under a new run ID and retry the original request IDs.
+An operator handoff atomically advances placement and epoch in the shared ledger; the new node
+replays the same history. A fenced actor cannot expose its uncommitted in-memory state.
 This is one-machine process recovery. Peer coordination, client delivery fencing, state migration
 and replicated storage remain tracked in the [Phase 3 plan](plans/phase-3-distributed.md).
 

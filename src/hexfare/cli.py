@@ -89,6 +89,7 @@ def parser() -> argparse.ArgumentParser:
         if name == "serve":
             cmd.add_argument("--ledger-path", help="local SQLite durable ingress ledger")
             cmd.add_argument("--shard-id", help="stable identity for this durable authority")
+            cmd.add_argument("--node-id", help="placement node; defaults to shard ID")
     view = commands.add_parser("view", help="inspect a simulation replay in the browser")
     view.add_argument("path")
     view.add_argument("--port", type=int, default=8788)
@@ -131,6 +132,12 @@ def parser() -> argparse.ArgumentParser:
     )
     bench_report.add_argument("path")
     bench_report.add_argument("--out", required=True)
+    handoff = commands.add_parser("handoff-shard", help="fence and reassign a durable shard")
+    handoff.add_argument("--ledger-path", required=True)
+    handoff.add_argument("--shard-id", required=True)
+    handoff.add_argument("--from-node", required=True)
+    handoff.add_argument("--to-node", required=True)
+    handoff.add_argument("--expected-epoch", type=int, required=True)
     bugs = commands.add_parser("bugs", help="demonstrate directed domain mutation detection")
     bugs.add_argument("--out", default="artifacts/bugs.json")
     bugs.add_argument("--failure-dir", default="artifacts/failures")
@@ -234,6 +241,21 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     try:
+        if args.command == "handoff-shard":
+            from hexfare.cluster.ledger import Ledger
+
+            ledger = Ledger(args.ledger_path)
+            try:
+                version = ledger.handoff(
+                    args.shard_id,
+                    expected_epoch=args.expected_epoch,
+                    from_node=args.from_node,
+                    to_node=args.to_node,
+                )
+            finally:
+                ledger.close()
+            print(json.dumps({"shard": args.shard_id, "placement_version": version}))
+            return
         if args.command == "bench-report":
             from hexfare.benchmark_report import export
 
@@ -494,6 +516,7 @@ def main() -> None:
                     policy=args.policy,
                     ledger_path=getattr(args, "ledger_path", None),
                     shard_id=getattr(args, "shard_id", None),
+                    node_id=getattr(args, "node_id", None),
                 ),
                 args.event_loop,
             )

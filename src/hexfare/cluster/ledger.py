@@ -10,7 +10,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-from hexfare.core.events import encode_event
+from hexfare.cluster.ownership import ShardMap
+from hexfare.core.events import Ride, encode_event
 
 
 class Fenced(RuntimeError):
@@ -30,11 +31,18 @@ class Ledger:
                 shard TEXT PRIMARY KEY, epoch INTEGER NOT NULL, holder TEXT NOT NULL,
                 config TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS placement (
+                shard TEXT PRIMARY KEY, version INTEGER NOT NULL, node TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS ingress (
                 shard TEXT NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,
                 now_us INTEGER NOT NULL, clock_ns INTEGER NOT NULL, command TEXT NOT NULL,
                 state_digest TEXT NOT NULL,
                 PRIMARY KEY (shard, seq)
+            );
+            CREATE TABLE IF NOT EXISTS request_routes (
+                request_id TEXT PRIMARY KEY, payload TEXT NOT NULL,
+                coordinator TEXT NOT NULL, map_version INTEGER NOT NULL
             );
             """
         )
@@ -47,12 +55,19 @@ class Ledger:
     def close(self):
         self.db.close()
 
-    def claim(self, shard: str, holder: str, config: str) -> int:
+    def claim(self, shard: str, holder: str, config: str, node: str) -> int:
         """Explicit takeover; never automatically steals an apparently idle shard."""
-        if not shard or not holder or not config:
-            raise ValueError("shard, holder and configuration are required")
+        if not shard or not holder or not config or not node:
+            raise ValueError("shard, holder, configuration and node are required")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            placement = self.db.execute(
+                "SELECT version,node FROM placement WHERE shard=?", (shard,)
+            ).fetchone()
+            if placement is None:
+                self.db.execute("INSERT INTO placement VALUES(?,?,?)", (shard, 1, node))
+            elif placement[1] != node:
+                raise Fenced(f"shard {shard} belongs to node {placement[1]}")
             row = self.db.execute(
                 "SELECT epoch,config FROM epochs WHERE shard=?", (shard,)
             ).fetchone()
@@ -65,6 +80,56 @@ class Ledger:
                 (shard, epoch, holder, config),
             )
         return epoch
+
+    def placement(self, shard: str) -> tuple[int, str] | None:
+        return self.db.execute(
+            "SELECT version,node FROM placement WHERE shard=?", (shard,)
+        ).fetchone()
+
+    def handoff(self, shard: str, *, expected_epoch: int, from_node: str, to_node: str) -> int:
+        """Fence the old node and atomically publish the next placement version."""
+        if not to_node or to_node == from_node:
+            raise ValueError("handoff requires a distinct target node")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            placement = self.placement(shard)
+            epoch = self.db.execute("SELECT epoch FROM epochs WHERE shard=?", (shard,)).fetchone()
+            if placement is None or epoch is None:
+                raise ValueError("unknown shard")
+            if placement[1] != from_node or epoch[0] != expected_epoch:
+                raise Fenced("placement or epoch changed before handoff")
+            version = placement[0] + 1
+            self.db.execute(
+                "UPDATE placement SET version=?,node=? WHERE shard=?", (version, to_node, shard)
+            )
+            self.db.execute(
+                "UPDATE epochs SET epoch=?,holder=? WHERE shard=?",
+                (expected_epoch + 1, f"pending:{to_node}", shard),
+            )
+        return version
+
+    def route_request(self, request, shard_map: ShardMap) -> tuple[str, int]:
+        """Pin a request to its first coordinator across retries and map changes."""
+        if not isinstance(request, Ride):
+            raise TypeError("only Ride commands can create request routes")
+        payload = json.dumps(encode_event(request), sort_keys=True, separators=(",", ":"))
+        request_id = request.request_id
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT payload,coordinator,map_version FROM request_routes WHERE request_id=?",
+                (request_id,),
+            ).fetchone()
+            if row is not None:
+                if row[0] != payload:
+                    raise ValueError("request ID reused with different payload")
+                return row[1], row[2]
+            coordinator = shard_map.owner("request", request_id)
+            self.db.execute(
+                "INSERT INTO request_routes VALUES(?,?,?,?)",
+                (request_id, payload, coordinator, shard_map.version),
+            )
+        return coordinator, shard_map.version
 
     def assert_owner(self, shard: str, holder: str, epoch: int):
         row = self.db.execute("SELECT epoch,holder FROM epochs WHERE shard=?", (shard,)).fetchone()

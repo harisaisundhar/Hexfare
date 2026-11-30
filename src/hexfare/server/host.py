@@ -101,6 +101,14 @@ class Host:
         return task
 
     def enqueue_send(self, conn: Connection, payload, *, coalesce=False, decoded_ns=None):
+        if hasattr(self.actor, "epoch"):
+            payload = {
+                **payload,
+                "run_id": self.run_id,
+                "shard_id": self.actor.shard,
+                "authority_epoch": self.actor.epoch,
+                "placement_version": self.actor.placement_version,
+            }
         if conn.outbox.full():
             if coalesce:
                 # Observers receive only snapshots, so old frames can be discarded.
@@ -114,6 +122,10 @@ class Host:
     async def writer(self, conn):
         while True:
             payload, decoded_ns = await conn.outbox.get()
+            if hasattr(self.actor, "epoch"):
+                self.actor.ledger.assert_owner(
+                    self.actor.shard, self.actor.holder, self.actor.epoch
+                )
             await conn.socket.send(json.dumps(payload, separators=(",", ":")))
             if decoded_ns is not None:
                 self.ride_to_offer.observe((time.monotonic_ns() - decoded_ns) / 1e9)
@@ -237,6 +249,8 @@ class Host:
                 "run_id": self.run_id,
                 "ephemeral": not hasattr(self.actor, "epoch"),
                 "authority_epoch": getattr(self.actor, "epoch", None),
+                "shard_id": getattr(self.actor, "shard", None),
+                "placement_version": getattr(self.actor, "placement_version", None),
                 "environment": self.environment,
                 "policy": self.actor.config.policy,
             },
@@ -309,6 +323,7 @@ async def run(
     benchmark_mode=False,
     ledger_path=None,
     shard_id=None,
+    node_id=None,
 ):
     try:
         from websockets.asyncio.server import serve
@@ -324,7 +339,7 @@ async def run(
         if shard_id is None:
             raise ValueError("durable serving requires a shard ID")
         ledger = Ledger(ledger_path)
-        actor = DurableShard(ledger, shard_id, Config(policy=policy))
+        actor = DurableShard(ledger, shard_id, Config(policy=policy), node=node_id)
     else:
         actor = Dispatcher(Config(policy=policy))
     host = Host(actor)

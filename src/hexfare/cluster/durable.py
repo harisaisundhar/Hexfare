@@ -13,18 +13,22 @@ from hexfare.core.model import Config
 
 
 class DurableShard:
-    def __init__(self, ledger: Ledger, shard: str, config: Config | None = None):
+    def __init__(
+        self, ledger: Ledger, shard: str, config: Config | None = None, *, node: str | None = None
+    ):
         config = config or Config()
         if config.policy != "greedy" or config.routing_hash is not None:
             raise ValueError("durable replay currently supports greedy distance dispatch")
         self.ledger = ledger
         self.shard = shard
+        self.node = node or shard
         self.actor = Dispatcher(config)
         self.holder = uuid.uuid4().hex
         self.poisoned = False
         # Fence the previous process before reading the final replay prefix.
         config_json = json.dumps(asdict(config), sort_keys=True, separators=(",", ":"))
-        self.epoch = ledger.claim(shard, self.holder, config_json)
+        self.epoch = ledger.claim(shard, self.holder, config_json, self.node)
+        self.placement_version = ledger.placement(shard)[0]
         expected_seq = 1
         for seq, _epoch, now_us, command, digest in ledger.history(shard):
             if seq != expected_seq:
@@ -60,6 +64,11 @@ class DurableShard:
     def _digest(self):
         state = json.dumps(self.actor.snapshot(), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(state.encode()).hexdigest()
+
+    def snapshot(self):
+        if self.poisoned:
+            raise Fenced("uncommitted state cannot be observed")
+        return self.actor.snapshot()
 
     def pending_schedules(self):
         """Recreate timers after replay; stale timers remain safe in Dispatcher."""

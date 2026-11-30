@@ -34,9 +34,22 @@ def percentiles(values):
 
 
 class Client:
-    def __init__(self, socket, run_id, identity, *, driver=False, trip_s=8, pickup=True):
+    def __init__(
+        self,
+        socket,
+        run_id,
+        identity,
+        *,
+        driver=False,
+        trip_s=8,
+        pickup=True,
+        authority_fence=None,
+        authority_identity=None,
+    ):
         self.socket, self.run_id, self.identity = socket, run_id, identity
         self.driver, self.trip_s, self.pickup = driver, trip_s, pickup
+        self.authority_fence = authority_fence
+        self.authority_identity = authority_identity
         self.session = None
         self.registered = asyncio.Event()
         self.results: dict[str, tuple[int, dict]] = {}
@@ -50,7 +63,7 @@ class Client:
         self.ping_rtt_us = []
 
     @classmethod
-    async def connect(cls, url, identity, *, transport_pings=True, **kwargs):
+    async def connect(cls, url, identity, *, transport_pings=True, authority_fence=None, **kwargs):
         from websockets.asyncio.client import connect
 
         socket = await connect(
@@ -64,7 +77,23 @@ class Client:
         )
         try:
             hello = json.loads(await asyncio.wait_for(socket.recv(), timeout=5))
-            client = cls(socket, hello["run_id"], identity, **kwargs)
+            authority_identity = None
+            if hello.get("authority_epoch") is not None:
+                authority_identity = (
+                    hello["shard_id"],
+                    hello["placement_version"],
+                    hello["authority_epoch"],
+                )
+                if authority_fence is not None and not authority_fence.observe(*authority_identity):
+                    raise ValueError("connected to stale authority")
+            client = cls(
+                socket,
+                hello["run_id"],
+                identity,
+                authority_fence=authority_fence,
+                authority_identity=authority_identity,
+                **kwargs,
+            )
             client.server_environment = hello.get("environment")
             client.server_policy = hello.get("policy")
             return client
@@ -98,6 +127,20 @@ class Client:
     async def receive(self):
         async for raw in self.socket:
             frame = json.loads(raw)
+            if self.authority_identity is not None:
+                if (
+                    frame.get("run_id") != self.run_id
+                    or tuple(
+                        frame.get(key)
+                        for key in ("shard_id", "placement_version", "authority_epoch")
+                    )
+                    != self.authority_identity
+                    or (
+                        self.authority_fence is not None
+                        and not self.authority_fence.observe(*self.authority_identity)
+                    )
+                ):
+                    continue
             data = frame.get("data", {})
             if frame["type"] == "Registered":
                 self.session = data["session"]

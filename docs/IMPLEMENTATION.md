@@ -5,6 +5,9 @@ ingress ledger with explicit epoch takeover, and replay of committed single-auth
 state and pending timers. It is the first recovery slice. Cross-shard request
 coordination and state migration remain open in the
 [Phase 3 distributed plan](plans/phase-3-distributed.md).
+The next increment adds operator-controlled versioned placement, two-process handoff
+proof, pinned request coordinator records and outbound authority metadata. The reference
+client can reject stale frames across reconnects when given a shared authority fence.
 
 The 29 November implementation provides the complete local single-authority lab workflow. The original build
 plan is a research input; its HRW geographic handoff and TTL-only restart recovery are superseded.

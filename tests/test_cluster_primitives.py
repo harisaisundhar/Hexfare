@@ -1,16 +1,37 @@
 """Crash recovery and epoch fencing at the durable shard boundary."""
 
 import asyncio
+import multiprocessing
 import sqlite3
 
 import pytest
 
 from hexfare.cluster.durable import DurableShard
+from hexfare.cluster.fence import AuthorityFence
 from hexfare.cluster.ledger import Fenced, Ledger
 from hexfare.cluster.ownership import ShardMap
 from hexfare.core.events import Accept, Ping, Register, Ride, Timer
 from hexfare.core.model import Config
 from hexfare.server.host import Host
+
+
+def _handoff_worker(path, node, channel):
+    ledger = Ledger(path)
+    shard = DurableShard(ledger, "s0", node=node)
+    if node == "node-a":
+        shard.step(Register("d", 40.75, -73.98), 1)
+        channel.send(shard.epoch)
+        channel.recv()
+        try:
+            shard.step(Ping("d", 1, 1, 40.75, -73.98), 2)
+        except Fenced:
+            channel.send("fenced")
+        else:
+            channel.send("accepted")
+    else:
+        channel.send((shard.placement_version, len(shard.drivers)))
+    ledger.close()
+    channel.close()
 
 
 def test_identity_owner_is_stable_across_location_and_membership_order():
@@ -132,3 +153,83 @@ def test_old_ledger_schema_fails_closed(tmp_path):
     db.close()
     with pytest.raises(RuntimeError, match="predates verified replay"):
         Ledger(path)
+
+
+def test_operator_handoff_fences_old_node_and_replays_on_target(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    old_ledger = Ledger(path)
+    old = DurableShard(old_ledger, "s0", node="node-a")
+    old.step(Register("d", 40.75, -73.98), 1)
+    committed = old.snapshot()
+    control = Ledger(path)
+    with pytest.raises(Fenced):
+        control.handoff("s0", expected_epoch=old.epoch - 1, from_node="node-a", to_node="node-b")
+    version = control.handoff("s0", expected_epoch=old.epoch, from_node="node-a", to_node="node-b")
+    assert version == 2
+    with pytest.raises(Fenced):
+        old.step(Ping("d", 1, 1, 40.75, -73.98), 2)
+    with pytest.raises(Fenced):
+        old.snapshot()
+    with pytest.raises(Fenced):
+        DurableShard(old_ledger, "s0", node="node-a")
+    target = DurableShard(control, "s0", node="node-b")
+    assert target.placement_version == 2
+    assert target.snapshot()["drivers"] == committed["drivers"]
+    target.step(Ping("d", 1, 1, 40.75, -73.98), 2)
+    assert len(list(control.history("s0"))) == 2
+    old_ledger.close()
+    control.close()
+
+
+def test_request_coordinator_survives_map_change_and_retries(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    first = ShardMap(1, ("s0", "s1"))
+    expanded = ShardMap(2, ("s0", "s1", "s2"))
+    request = Ride("req", "rider", 40.75, -73.98)
+    owner, version = ledger.route_request(request, first)
+    assert version == 1
+    assert owner == first.owner("request", "req")
+    assert ledger.route_request(request, expanded) == (owner, version)
+    with pytest.raises(ValueError, match="different payload"):
+        ledger.route_request(Ride("req", "rider", 40.76, -73.98), expanded)
+    ledger.close()
+
+
+def test_handoff_between_real_processes(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    old = ctx.Process(target=_handoff_worker, args=(path, "node-a", child))
+    old.start()
+    assert parent.poll(10)
+    epoch = parent.recv()
+    control = Ledger(path)
+    assert control.handoff("s0", expected_epoch=epoch, from_node="node-a", to_node="node-b") == 2
+    parent.send("continue")
+    assert parent.poll(10)
+    assert parent.recv() == "fenced"
+    old.join(10)
+    assert old.exitcode == 0
+    parent.close()
+    child.close()
+
+    parent, child = ctx.Pipe()
+    target = ctx.Process(target=_handoff_worker, args=(path, "node-b", child))
+    target.start()
+    assert parent.poll(10)
+    assert parent.recv() == (2, 1)
+    target.join(10)
+    assert target.exitcode == 0
+    parent.close()
+    child.close()
+    control.close()
+
+
+def test_client_fence_rejects_older_epoch_after_reconnect():
+    fence = AuthorityFence()
+    assert fence.observe("s0", 1, 1)
+    assert fence.observe("s0", 1, 2)
+    assert not fence.observe("s0", 1, 1)
+    assert fence.observe("s0", 2, 4)
+    assert not fence.observe("s0", 1, 99)
+    assert fence.observe("s1", 1, 1)

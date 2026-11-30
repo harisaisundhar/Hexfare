@@ -32,15 +32,22 @@ polish and promotion follow the verified distributed implementation.
   takeover and old-epoch fencing. A pinned configuration and per-transition state
   digest make divergent replay fail closed. Replay restores commitments and timers.
   Current durable serving remains a single authority; this is a recovery slice.
-- [ ] Add a versioned placement manifest and operator-controlled migration: quiesce
-  old owner, transfer complete state plus last log sequence, atomically publish new
-  epoch/owner, reconnect clients, and reject delayed old-owner commands.
+- [ ] Finish placement and handoff. The local ledger now atomically advances a
+  versioned placement and epoch, and the target replays the shared committed log.
+  Durable outbound frames carry shard, placement, epoch and run ID; the reference
+  client can retain a fence across reconnects. Live endpoint discovery, automatic
+  connection draining and restart orchestration remain open.
 - [ ] Add peer transport and request coordinator: bounded frames/queues, authentication
   on loopback, retries, operation IDs, reserve/accept/release, duplicate delivery and
-  timeout handling, stable request routing and global candidate ordering.
+  timeout handling, stable request routing and global candidate ordering. The ledger
+  now pins a request ID and payload to its first coordinator across map versions;
+  peer execution and candidate fanout remain open.
 - [ ] Run at least two real shard processes with direct driver ownership and cross-shard
   rides. Prove one active assignment per driver through duplicate requests, delayed
   acknowledgements, peer loss and reassignment.
+- [x] Prove explicit handoff between two real processes with the shared ledger:
+  stale writes fail and the target replays the committed state. This does not yet
+  establish cross-shard matching or automatic failover.
 - [ ] Kill an authority after a durable accept and before delivery; recover it with
   the same assignment. Inject a stale owner and verify it cannot publish a new commit.
   Verify hold/deadline progress after downtime, including ambiguous client timeouts.
@@ -54,6 +61,11 @@ polish and promotion follow the verified distributed implementation.
 
 `hexfare serve --ledger-path PATH --shard-id ID` exercises durable single-authority
 recovery. The ledger is local SQLite, so it is not a replicated fault-tolerant store.
+Use `--node-id` to bind the serving process to its placement node. An operator can
+invoke `hexfare handoff-shard --ledger-path PATH --shard-id ID --from-node A
+--to-node B --expected-epoch N`; the target starts with `--node-id B` and the same
+ledger. The old process is fenced on its next write and cannot publish an uncommitted
+snapshot. Clients still need manual reconnection to the target endpoint.
 The monotonic clock is expected to continue across process restarts on the same boot;
 if it resets, the shard refuses automatic recovery. A new server run ID requires clients
 to reconnect and retry their original request IDs. The current wire protocol does not
