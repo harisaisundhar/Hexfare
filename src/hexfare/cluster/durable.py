@@ -7,7 +7,7 @@ from dataclasses import asdict
 
 from hexfare.cluster.ledger import Fenced, Ledger
 from hexfare.core.dispatch import TERMINAL, Dispatcher
-from hexfare.core.effects import Schedule
+from hexfare.core.effects import Schedule, Send
 from hexfare.core.events import decode_event
 from hexfare.core.model import Config
 
@@ -51,7 +51,18 @@ class DurableShard:
         effects = self.actor.step(event, now_us)
         try:
             seq = self.ledger.append(
-                self.shard, self.holder, self.epoch, now_us, event, self._digest()
+                self.shard,
+                self.holder,
+                self.epoch,
+                now_us,
+                event,
+                self._digest(),
+                [
+                    effect
+                    for effect in effects
+                    if isinstance(effect, Send)
+                    and effect.kind in {"Offer", "Assigned", "Result", "Cancelled", "Completed"}
+                ],
             )
             if seq != self.next_seq:
                 raise Fenced("unexpected ingress sequence")

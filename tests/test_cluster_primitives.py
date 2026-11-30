@@ -233,3 +233,25 @@ def test_client_fence_rejects_older_epoch_after_reconnect():
     assert fence.observe("s0", 2, 4)
     assert not fence.observe("s0", 1, 99)
     assert fence.observe("s1", 1, 1)
+
+
+def test_effects_are_atomic_with_ingress_and_ack_is_fenced(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    first_ledger = Ledger(path)
+    first = DurableShard(first_ledger, "s0")
+    first.step(Register("d", 40.75, -73.98), 1)
+    first.step(Ride("r", "rider", 40.75, -73.98), 2)
+    effects = first_ledger.pending_effects("s0", "driver", "d")
+    assert [effect["kind"] for effect in effects] == ["Offer"]
+    other = Ledger(path)
+    second = DurableShard(other, "s0")
+    with pytest.raises(Fenced):
+        first_ledger.acknowledge_effect(
+            "s0", first.holder, first.epoch, effects[0]["seq"], effects[0]["ordinal"]
+        )
+    other.acknowledge_effect(
+        "s0", second.holder, second.epoch, effects[0]["seq"], effects[0]["ordinal"]
+    )
+    assert other.pending_effects("s0", "driver", "d") == []
+    first_ledger.close()
+    other.close()

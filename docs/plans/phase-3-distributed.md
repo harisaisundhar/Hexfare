@@ -53,6 +53,10 @@ polish and promotion follow the verified distributed implementation.
   its driver connections for explicit re-registration. A nonblocking OS file lock
   excludes another gateway using the same ledger on the same host; process exit
   releases it. This is not a distributed lease across machines or filesystems.
+  Critical outbound effects are now stored in the same SQLite transaction as the
+  corresponding ingress, with epoch-fenced acknowledgements. Delivery and client
+  acknowledgement are not yet wired to this outbox; old offers must be revalidated
+  before replay, and retention/compaction remains to be designed.
 - [ ] Run at least two real shard processes with direct driver ownership and cross-shard
   rides. Prove one active assignment per driver through duplicate requests, delayed
   acknowledgements, peer loss and reassignment.

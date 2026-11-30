@@ -50,6 +50,12 @@ class Ledger:
             CREATE TABLE IF NOT EXISTS cluster_manifest (
                 id INTEGER PRIMARY KEY CHECK(id=1), members TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS outbox (
+                shard TEXT NOT NULL, seq INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+                audience TEXT NOT NULL, actor_id TEXT NOT NULL, kind TEXT NOT NULL,
+                data TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(shard,seq,ordinal)
+            );
             """
         )
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(ingress)")}
@@ -179,7 +185,9 @@ class Ledger:
         if row != (epoch, holder):
             raise Fenced(f"shard {shard} epoch {epoch} is no longer authoritative")
 
-    def append(self, shard: str, holder: str, epoch: int, now_us: int, event, digest: str) -> int:
+    def append(
+        self, shard: str, holder: str, epoch: int, now_us: int, event, digest: str, effects=()
+    ) -> int:
         payload = json.dumps(encode_event(event), sort_keys=True, separators=(",", ":"))
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -192,7 +200,41 @@ class Ledger:
                 "INSERT INTO ingress VALUES(?,?,?,?,?,?,?)",
                 (shard, seq, epoch, now_us, time.monotonic_ns(), payload, digest),
             )
+            for ordinal, effect in enumerate(effects):
+                self.db.execute(
+                    "INSERT INTO outbox(shard,seq,ordinal,audience,actor_id,kind,data) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (
+                        shard,
+                        seq,
+                        ordinal,
+                        effect.audience,
+                        effect.actor_id,
+                        effect.kind,
+                        json.dumps(effect.data, sort_keys=True, separators=(",", ":")),
+                    ),
+                )
         return seq
+
+    def pending_effects(self, shard: str, audience: str, actor_id: str):
+        return [
+            {"seq": seq, "ordinal": ordinal, "kind": kind, "data": json.loads(data)}
+            for seq, ordinal, kind, data in self.db.execute(
+                "SELECT seq,ordinal,kind,data FROM outbox "
+                "WHERE shard=? AND audience=? AND actor_id=? AND acknowledged=0 "
+                "ORDER BY seq,ordinal",
+                (shard, audience, actor_id),
+            )
+        ]
+
+    def acknowledge_effect(self, shard: str, holder: str, epoch: int, seq: int, ordinal: int):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.assert_owner(shard, holder, epoch)
+            self.db.execute(
+                "UPDATE outbox SET acknowledged=1 WHERE shard=? AND seq=? AND ordinal=?",
+                (shard, seq, ordinal),
+            )
 
     def history(self, shard: str):
         for seq, epoch, now_us, command, digest in self.db.execute(
