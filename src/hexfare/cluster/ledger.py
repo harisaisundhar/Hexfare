@@ -56,6 +56,10 @@ class Ledger:
                 data TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(shard,seq,ordinal)
             );
+            CREATE TABLE IF NOT EXISTS retry_state (
+                request_id TEXT PRIMARY KEY, deadline_ns INTEGER NOT NULL, visited TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cancelled_requests (request_id TEXT PRIMARY KEY);
             """
         )
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(ingress)")}
@@ -158,6 +162,54 @@ class Ledger:
             "SELECT shard FROM execution_routes WHERE request_id=?", (request_id,)
         ).fetchone()
         return row[0] if row else None
+
+    def retry_state(self, request_id):
+        row = self.db.execute(
+            "SELECT deadline_ns,visited FROM retry_state WHERE request_id=?", (request_id,)
+        ).fetchone()
+        return (row[0], json.loads(row[1])) if row else None
+
+    def cancel_retry(self, request_id, rider_id):
+        payload = self.request_payload(request_id)
+        if payload is None or payload["rider_id"] != rider_id:
+            raise ValueError("unknown request for rider")
+        self.db.execute("INSERT OR IGNORE INTO cancelled_requests VALUES(?)", (request_id,))
+
+    def retry_cancelled(self, request_id):
+        return (
+            self.db.execute(
+                "SELECT 1 FROM cancelled_requests WHERE request_id=?", (request_id,)
+            ).fetchone()
+            is not None
+        )
+
+    def begin_retry(self, request):
+        self.db.execute(
+            "INSERT OR IGNORE INTO retry_state VALUES(?,?,?)",
+            (request.request_id, time.monotonic_ns() + request.patience_us * 1000, "[]"),
+        )
+
+    def move_executor(self, request_id, previous, target):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.executor(request_id) != previous:
+                raise Fenced("request executor changed")
+            deadline, visited = self.retry_state(request_id)
+            if previous not in visited:
+                visited.append(previous)
+            self.db.execute(
+                "UPDATE retry_state SET visited=? WHERE request_id=?",
+                (json.dumps(visited), request_id),
+            )
+            self.db.execute(
+                "UPDATE execution_routes SET shard=? WHERE request_id=?", (target, request_id)
+            )
+
+    def request_payload(self, request_id):
+        row = self.db.execute(
+            "SELECT payload FROM request_routes WHERE request_id=?", (request_id,)
+        ).fetchone()
+        return json.loads(row[0])["data"] if row else None
 
     def bind_executor(self, request_id: str, shard: str) -> str:
         """Fix the sole driver-owner executor before forwarding a Ride."""

@@ -35,8 +35,11 @@ polish and promotion follow the verified distributed implementation.
 - [ ] Finish placement and handoff. The local ledger now atomically advances a
   versioned placement and epoch, and the target replays the shared committed log.
   Durable outbound frames carry shard, placement, epoch and run ID; the reference
-  client can retain a fence across reconnects. Live endpoint discovery, automatic
-  connection draining and restart orchestration remain open.
+  client can retain a fence across reconnects. The cluster supervisor observes
+  placement changes, drains the old process and driver connections, and starts the
+  target node using the same stable gateway endpoint. The focused test exercises
+  this live orchestration and the separate two-process handoff preserves a committed
+  assignment. Full fault campaign and portable evidence remain open.
 - [ ] Add peer transport and request coordinator: bounded frames/queues, authentication
   on loopback, retries, operation IDs, reserve/accept/release, duplicate delivery and
   timeout handling, stable request routing and global candidate ordering. The ledger
@@ -46,26 +49,33 @@ polish and promotion follow the verified distributed implementation.
   shard over bounded inherited local pipes, fans candidate queries out, pins an
   executor before dispatch and replays committed results on retry. It pins membership
   and marks recovered drivers offline. The coordinator currently runs in the gateway,
-  which serializes client commands. A selected shard may lose its candidate between
-  query and reservation, and retries after a decline only search that shard. Durable
-  pending-effect delivery, global retry and partition handling remain required. A
+  which serializes client commands. Global retry now requires a durable terminal
+  retirement proof from the previous executor before moving to an unvisited shard.
+  A persisted deadline bounds the whole request; ambiguous worker timeouts do not
+  authorize reassignment. Durable actor-bound cancellation blocks queued retries.
+  Peer partition fault coverage remains required. A
   supervisor now restarts a failed local worker, fences its previous epoch and closes
   its driver connections for explicit re-registration. A nonblocking OS file lock
   excludes another gateway using the same ledger on the same host; process exit
   releases it. This is not a distributed lease across machines or filesystems.
-  Critical outbound effects are now stored in the same SQLite transaction as the
-  corresponding ingress, with epoch-fenced acknowledgements. Delivery and client
-  acknowledgement are not yet wired to this outbox; old offers must be revalidated
-  before replay, and retention/compaction remains to be designed.
+  Critical outbound effects are stored in the same SQLite transaction as ingress,
+  delivered with stable IDs, and acknowledged by the connected actor. Reconnection
+  replays unacknowledged effects in bounded batches; obsolete offers are discarded.
+  The reference client deduplicates effects and assignment timers and reconciles
+  the active assignment returned by re-registration. Outbox history is retained for
+  this bounded laboratory; compaction remains a future storage optimization.
+- [x] Live decline retry from a driver on s0 to a driver on s1, followed by a real
+  s1 process kill and redelivery of the original unacknowledged committed result
+  with identical effect ID and assignment ID.
 - [ ] Run at least two real shard processes with direct driver ownership and cross-shard
   rides. Prove one active assignment per driver through duplicate requests, delayed
   acknowledgements, peer loss and reassignment.
 - [x] Prove explicit handoff between two real processes with the shared ledger:
   stale writes fail and the target replays the committed state. This does not yet
   establish cross-shard matching or automatic failover.
-- [ ] Kill an authority after a durable accept and before delivery; recover it with
+- [x] Kill an authority after a durable accept and before delivery; recover it with
   the same assignment. Inject a stale owner and verify it cannot publish a new commit.
-  Verify hold/deadline progress after downtime, including ambiguous client timeouts.
+- [ ] Extend downtime coverage for hold/deadline progress and ambiguous client timeouts.
 - [ ] Add deterministic multi-shard fault simulation, portable replay artifacts, and
   a focused integration matrix for partition, restart, handoff and clock discontinuity.
 - [ ] Profile the cluster path, document capacity impact and release scope; update

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -21,6 +22,7 @@ class ClientRoute:
     identity: str | None = None
     session: int | None = None
     outbox: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=64))
+    effects_sent: set = field(default_factory=set)
 
 
 class Gateway:
@@ -32,7 +34,13 @@ class Gateway:
         self.ledger.pin_members(self.map.members)
         self.run_id = uuid.uuid4().hex
         self.workers = {
-            shard: Worker(ledger_path, shard, self._effects) for shard in self.map.members
+            shard: Worker(
+                ledger_path,
+                shard,
+                self._effects,
+                node=(self.ledger.placement(shard) or (1, shard))[1],
+            )
+            for shard in self.map.members
         }
         self.routes: dict[tuple[str, str], ClientRoute] = {}
         self.connections: set[ClientRoute] = set()
@@ -54,7 +62,9 @@ class Gateway:
         while not self.closing:
             await asyncio.sleep(0.25)
             for shard, worker in tuple(self.workers.items()):
-                if worker.process is None or worker.process.is_alive():
+                placement = self.ledger.placement(shard)
+                moved = placement is not None and placement[1] != worker.node
+                if worker.process is None or (worker.process.is_alive() and not moved):
                     continue
                 async with self.dispatch_lock:
                     if self.closing:
@@ -63,7 +73,9 @@ class Gateway:
                         if role == "driver" and self.map.owner("driver", identity) == shard:
                             self._spawn(route.socket.close(code=1012, reason="shard restarted"))
                     await worker.close()
-                    replacement = Worker(self.ledger_path, shard, self._effects)
+                    replacement = Worker(
+                        self.ledger_path, shard, self._effects, node=(placement or (1, shard))[1]
+                    )
                     self.workers[shard] = replacement
                     try:
                         await replacement.start()
@@ -83,23 +95,89 @@ class Gateway:
         return task
 
     def _effects(self, worker: Worker, effects):
+        if self.workers.get(worker.shard) is not worker:
+            return
         for effect in effects:
-            route = self.routes.get((effect["audience"], effect["actor_id"]))
-            if route is None:
+            if (
+                effect["kind"] == "Result"
+                and effect["data"].get("reason") == "unknown_request"
+                and self.ledger.retry_cancelled(effect["data"]["request_id"])
+            ):
+                effect = {**effect, "data": {**effect["data"], "status": "cancelled"}}
+            if effect["kind"] == "Result" and effect["data"].get("status") in {
+                "no_supply",
+                "unavailable",
+            }:
+                self._spawn(self._retry_global(worker, effect))
                 continue
-            if effect["kind"] == "Registered":
-                route.session = effect["data"]["session"]
-            self._send(
-                route,
-                {
-                    "type": effect["kind"],
-                    "data": effect["data"],
-                    "run_id": self.run_id,
-                    "shard_id": worker.shard,
-                    "authority_epoch": worker.epoch,
-                    "placement_version": worker.placement_version,
-                },
-            )
+            self._deliver(worker, effect)
+
+    async def _retry_global(self, worker, effect):
+        request_id = effect["data"]["request_id"]
+        async with self.dispatch_lock:
+            if self.ledger.executor(request_id) != worker.shard:
+                return
+            if self.ledger.retry_cancelled(request_id):
+                self._deliver(worker, {**effect, "data": {**effect["data"], "status": "cancelled"}})
+                return
+            state = self.ledger.retry_state(request_id)
+            if state is None:
+                self._deliver(worker, effect)
+                return
+            deadline, visited = state
+            remaining = [s for s in self.map.members if s not in {*visited, worker.shard}]
+            if not remaining or time.monotonic_ns() >= deadline:
+                self._deliver(worker, effect)
+                return
+            try:
+                proof = await worker.call("retired", request_id=request_id)
+                if not proof["retired"]:
+                    return
+                payload = self.ledger.request_payload(request_id)
+                candidates = await asyncio.gather(
+                    *(self.workers[s].candidate(payload["lat"], payload["lon"]) for s in remaining)
+                )
+                ranked = sorted(
+                    (candidate[0], candidate[1], s)
+                    for s, candidate in zip(remaining, candidates, strict=True)
+                    if candidate is not None
+                )
+                if not ranked:
+                    self._deliver(worker, effect)
+                    return
+                target = ranked[0][2]
+                self.ledger.move_executor(request_id, worker.shard, target)
+                payload["patience_us"] = max(1, (deadline - time.monotonic_ns()) // 1000)
+                await self.workers[target].command(Ride(**payload))
+            except (RuntimeError, TimeoutError):
+                self._deliver(
+                    worker, {**effect, "data": {**effect["data"], "status": "unavailable"}}
+                )
+
+    def _deliver(self, worker, effect):
+        route = self.routes.get((effect["audience"], effect["actor_id"]))
+        if route is None:
+            return
+        effect_id = effect.get("effect_id")
+        if effect_id is not None:
+            key = (worker.shard, *effect_id)
+            if key in route.effects_sent:
+                return
+            route.effects_sent.add(key)
+        if effect["kind"] == "Registered":
+            route.session = effect["data"]["session"]
+        self._send(
+            route,
+            {
+                "type": effect["kind"],
+                "data": effect["data"],
+                "effect_id": effect.get("effect_id"),
+                "run_id": self.run_id,
+                "shard_id": worker.shard,
+                "authority_epoch": worker.epoch,
+                "placement_version": worker.placement_version,
+            },
+        )
 
     async def _writer(self, route):
         while True:
@@ -107,6 +185,8 @@ class Gateway:
             shard = frame.get("shard_id")
             if shard is not None:
                 worker = self.workers[shard]
+                if frame.get("authority_epoch") != worker.epoch:
+                    continue
                 try:
                     self.ledger.assert_owner(shard, worker.holder, worker.epoch)
                 except Fenced:
@@ -143,6 +223,7 @@ class Gateway:
                 if not 0 < event.patience_us <= 60_000_000:
                     raise ValueError("patience must be in (0, 60 seconds]")
                 coordinator, _ = self.ledger.route_request(event, self.map)
+                self.ledger.begin_retry(event)
                 shard = self.ledger.executor(event.request_id)
                 if shard is None:
                     # Any unavailable shard invalidates a no-supply conclusion.
@@ -175,9 +256,15 @@ class Gateway:
                         },
                     )
                     return
+                self.ledger.cancel_retry(event.request_id, event.rider_id)
         else:
             raise ValueError("unsupported client command")
-        await self.workers[shard].command(event)
+        command = event
+        if isinstance(event, Ride) and self.ledger.retry_cancelled(event.request_id):
+            command = Cancel(event.request_id, event.rider_id)
+        await self.workers[shard].command(command)
+        if isinstance(event, (Register, Ride)):
+            await self.workers[shard].call("pending", audience=route.role, actor_id=route.identity)
 
     async def handler(self, socket):
         route = ClientRoute(socket)
@@ -197,6 +284,29 @@ class Gateway:
         try:
             async for raw in socket:
                 try:
+                    value = json.loads(raw)
+                    if isinstance(value, dict) and value.get("type") == "AckEffect":
+                        if value.get("run_id") != self.run_id or route.role is None:
+                            raise ValueError("invalid acknowledgement connection")
+                        shard = value.get("shard_id")
+                        seq, ordinal = value.get("effect_id", (None, None))
+                        if (
+                            shard not in self.workers
+                            or type(seq) is not int
+                            or type(ordinal) is not int
+                        ):
+                            raise ValueError("invalid effect identity")
+                        await self.workers[shard].call(
+                            "ack",
+                            seq=seq,
+                            ordinal=ordinal,
+                            audience=route.role,
+                            actor_id=route.identity,
+                        )
+                        await self.workers[shard].call(
+                            "pending", audience=route.role, actor_id=route.identity
+                        )
+                        continue
                     event = decode_client(raw, self.run_id)
                     async with self.dispatch_lock:
                         await self._dispatch(event, route)

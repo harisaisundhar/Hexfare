@@ -71,6 +71,28 @@ An observer cannot issue domain commands.
 The demo and bench commands include reference clients. A new server starts a new world and run ID.
 The protocol has no restart reconciliation or cross-owner messages in this alpha.
 
+## Local cluster protocol
+
+`cluster-serve` uses a loopback gateway and inherited OS pipes to its shard workers.
+Gateway exclusion uses an OS file lock on the canonical ledger path. This mode is
+limited to processes sharing one machine and SQLite WAL; it does not replicate the
+ledger across machines. Shard membership is pinned and changes require migration.
+
+Critical cluster frames carry `effect_id: [ingress_sequence, ordinal]` together with
+`shard_id`. After processing an effect, a connected actor sends
+`{"type":"AckEffect","run_id":"...","shard_id":"s0","effect_id":[1,0]}`.
+The worker checks the recipient identity before acknowledging the durable record.
+Delivery is at least once: consumers must deduplicate stable effect IDs and perform
+idempotent assignment actions. Socket delivery alone never acknowledges an effect.
+Reconnect and register (drivers) or retry the same Ride (riders) to replay pending
+effects. Reference clients acknowledge effects and deduplicate within the connection.
+They reconcile a preserved assignment from `Registered.assignment_id` after reconnect.
+
+On a declined or exhausted offer, global retry first proves the previous executor
+has a terminal request with no hold or assignment. Only then can its executor record
+move to another shard. An uncertain timeout returns `shard_unavailable`; retry the
+original request. Worker supervision terminates a timed-out worker and replays its log.
+
 ## Local observability
 
 The serving inspector's HTTP listener exposes `GET /metrics` in Prometheus text format. It reports

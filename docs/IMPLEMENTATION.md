@@ -8,6 +8,13 @@ coordination and state migration remain open in the
 The next increment adds operator-controlled versioned placement, two-process handoff
 proof, pinned request coordinator records and outbound authority metadata. The reference
 client can reject stale frames across reconnects when given a shared authority fence.
+The latest Phase 3 increment adds terminal-proof global retry across shards, persisted
+request deadlines and cancellation, delivery/actor acknowledgements for durable critical
+effects, and placement-aware worker restart. A real process kill after a durable accept
+with suppressed client delivery preserves the original assignment and effect identity.
+The full regression gate passed 57 tests before the final added crash-boundary case;
+the subsequent focused cluster/recovery gate passed 19 tests. Ruff and format checks
+pass. The distributed fault campaign and profiling gates remain open in the Phase 3 plan.
 
 The 29 November implementation provides the complete local single-authority lab workflow. The original build
 plan is a research input; its HRW geographic handoff and TTL-only restart recovery are superseded.

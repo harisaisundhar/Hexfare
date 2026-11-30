@@ -50,6 +50,8 @@ class Client:
         self.driver, self.trip_s, self.pickup = driver, trip_s, pickup
         self.authority_fence = authority_fence
         self.authority_identity = authority_identity
+        self.seen_effects = set()
+        self.seen_assignments = set()
         self.session = None
         self.registered = asyncio.Event()
         self.results: dict[str, tuple[int, dict]] = {}
@@ -141,10 +143,17 @@ class Client:
                     )
                 ):
                     continue
+            effect_id = frame.get("effect_id")
+            key = (frame.get("shard_id"), *(effect_id or []))
+            if effect_id is not None and key in self.seen_effects:
+                await self.ack_effect(frame)
+                continue
             data = frame.get("data", {})
             if frame["type"] == "Registered":
                 self.session = data["session"]
                 self.registered.set()
+                if data.get("assignment_id"):
+                    self.resume_assignment(data["assignment_id"], self.trip_s)
             elif frame["type"] == "Offer":
                 await self.send(Accept(self.identity, self.session, data["hold_id"]))
             elif frame["type"] == "Pong":
@@ -153,11 +162,31 @@ class Client:
                     self.ping_rtt_us.append((time.perf_counter_ns() - sent) / 1000)
             elif frame["type"] == "Assigned":
                 delay = self.trip_s + (data["pickup_ms"] / 1000 if self.pickup else 0)
-                self.spawn(self.complete_later(data["assignment_id"], delay))
+                self.resume_assignment(data["assignment_id"], delay)
             elif frame["type"] == "Result":
                 # Pending is informational, not a terminal decision.
                 if data["status"] not in {"searching", "offered"}:
                     self.results[data["request_id"]] = (time.perf_counter_ns(), data)
+            if effect_id is not None:
+                self.seen_effects.add(key)
+                await self.ack_effect(frame)
+
+    async def ack_effect(self, frame):
+        await self.socket.send(
+            json.dumps(
+                {
+                    "type": "AckEffect",
+                    "run_id": self.run_id,
+                    "shard_id": frame["shard_id"],
+                    "effect_id": frame["effect_id"],
+                }
+            )
+        )
+
+    def resume_assignment(self, assignment_id, delay):
+        if assignment_id not in self.seen_assignments:
+            self.seen_assignments.add(assignment_id)
+            self.spawn(self.complete_later(assignment_id, delay))
 
     async def complete_later(self, identity, delay):
         await asyncio.sleep(delay)

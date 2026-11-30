@@ -20,16 +20,19 @@ def _handoff_worker(path, node, channel):
     shard = DurableShard(ledger, "s0", node=node)
     if node == "node-a":
         shard.step(Register("d", 40.75, -73.98), 1)
+        shard.step(Ride("handoff-ride", "rider", 40.75, -73.98), 2)
+        hold = next(iter(shard.holds))
+        shard.step(Accept("d", 1, hold), 3)
         channel.send(shard.epoch)
         channel.recv()
         try:
-            shard.step(Ping("d", 1, 1, 40.75, -73.98), 2)
+            shard.step(Ping("d", 1, 1, 40.75, -73.98), 4)
         except Fenced:
             channel.send("fenced")
         else:
             channel.send("accepted")
     else:
-        channel.send((shard.placement_version, len(shard.drivers)))
+        channel.send((shard.placement_version, len(shard.drivers), len(shard.assignments)))
     ledger.close()
     channel.close()
 
@@ -217,7 +220,7 @@ def test_handoff_between_real_processes(tmp_path):
     target = ctx.Process(target=_handoff_worker, args=(path, "node-b", child))
     target.start()
     assert parent.poll(10)
-    assert parent.recv() == (2, 1)
+    assert parent.recv() == (2, 1, 1)
     target.join(10)
     assert target.exitcode == 0
     parent.close()
@@ -255,3 +258,31 @@ def test_effects_are_atomic_with_ingress_and_ack_is_fenced(tmp_path):
     assert other.pending_effects("s0", "driver", "d") == []
     first_ledger.close()
     other.close()
+
+
+def test_recovery_refuses_monotonic_clock_discontinuity(tmp_path):
+    import time
+
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    shard = DurableShard(ledger, "s0")
+    shard.step(Register("d", 40.75, -73.98), 1)
+    ledger.db.execute("UPDATE ingress SET clock_ns=?", (time.monotonic_ns() + 10**12,))
+    with pytest.raises(RuntimeError, match="clock reset"):
+        DurableShard(ledger, "s0")
+    ledger.close()
+
+
+def test_global_retry_cancellation_is_durable_and_actor_bound(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    ledger = Ledger(path)
+    request = Ride("cancelled-retry", "r", 40.75, -73.98)
+    ledger.route_request(request, ShardMap(1, ("s0", "s1")))
+    ledger.begin_retry(request)
+    with pytest.raises(ValueError, match="unknown request"):
+        ledger.cancel_retry(request.request_id, "someone-else")
+    assert not ledger.retry_cancelled(request.request_id)
+    ledger.cancel_retry(request.request_id, "r")
+    ledger.close()
+    reopened = Ledger(path)
+    assert reopened.retry_cancelled(request.request_id)
+    reopened.close()

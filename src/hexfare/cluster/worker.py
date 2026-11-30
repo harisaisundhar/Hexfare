@@ -10,7 +10,7 @@ from dataclasses import asdict
 from hexfare.cluster.durable import DurableShard
 from hexfare.cluster.ledger import Ledger
 from hexfare.core.effects import Schedule, Send
-from hexfare.core.events import Disconnect, Timer, decode_event, encode_event
+from hexfare.core.events import Disconnect, Ride, Timer, decode_event, encode_event
 
 MAX_IPC_BYTES = 65_536
 
@@ -26,10 +26,10 @@ def _read(pipe):
     return json.loads(pipe.recv_bytes(MAX_IPC_BYTES))
 
 
-def _worker_main(pipe, ledger_path, shard):
+def _worker_main(pipe, ledger_path, shard, node):
     ledger = Ledger(ledger_path)
     try:
-        actor = DurableShard(ledger, shard)
+        actor = DurableShard(ledger, shard, node=node)
         origin_ns = time.monotonic_ns()
         origin_us = actor.resume_us
         timers = []
@@ -41,6 +41,7 @@ def _worker_main(pipe, ledger_path, shard):
         def effects_of(effects):
             nonlocal sequence
             messages = []
+            ordinal = 0
             for effect in effects:
                 if isinstance(effect, Schedule):
                     sequence += 1
@@ -49,7 +50,11 @@ def _worker_main(pipe, ledger_path, shard):
                         (effect.at_us, sequence, effect.kind, effect.identity),
                     )
                 elif isinstance(effect, Send):
-                    messages.append(asdict(effect))
+                    message = asdict(effect)
+                    if effect.kind in {"Offer", "Assigned", "Result", "Cancelled", "Completed"}:
+                        message["effect_id"] = [actor.next_seq - 1, ordinal]
+                        ordinal += 1
+                    messages.append(message)
                 else:
                     raise RuntimeError("cluster workers support greedy dispatch only")
             return messages
@@ -84,8 +89,62 @@ def _worker_main(pipe, ledger_path, shard):
             rpc_id = frame["id"]
             try:
                 if frame["kind"] == "command":
-                    effects = effects_of(actor.step(decode_event(frame["event"]), now_us()))
+                    event = decode_event(frame["event"])
+                    if isinstance(event, Ride) and event.request_id in actor.requests:
+                        req = actor.requests[event.request_id]
+                        event = Ride(
+                            event.request_id,
+                            event.rider_id,
+                            event.lat,
+                            event.lon,
+                            req.deadline_us - req.created_us,
+                        )
+                    effects = effects_of(actor.step(event, now_us()))
                     answer = {"kind": "response", "id": rpc_id, "effects": effects}
+                elif frame["kind"] == "retired":
+                    req = actor.requests.get(frame["request_id"])
+                    retired = (
+                        req is not None
+                        and req.status in {"no_supply", "unavailable"}
+                        and req.assignment_id is None
+                        and req.hold_id is None
+                    )
+                    answer = {"kind": "response", "id": rpc_id, "retired": retired}
+                elif frame["kind"] == "pending":
+                    messages = []
+                    for effect in ledger.pending_effects(
+                        shard, frame["audience"], frame["actor_id"]
+                    ):
+                        data = effect["data"]
+                        if effect["kind"] == "Offer" and data["hold_id"] not in actor.holds:
+                            ledger.acknowledge_effect(
+                                shard, actor.holder, actor.epoch, effect["seq"], effect["ordinal"]
+                            )
+                            continue
+                        messages.append(
+                            {
+                                "audience": frame["audience"],
+                                "actor_id": frame["actor_id"],
+                                "kind": effect["kind"],
+                                "data": data,
+                                "effect_id": [effect["seq"], effect["ordinal"]],
+                            }
+                        )
+                        if len(messages) == 32:
+                            break
+                    answer = {"kind": "response", "id": rpc_id, "effects": messages}
+                elif frame["kind"] == "ack":
+                    row = ledger.db.execute(
+                        "SELECT audience,actor_id FROM outbox "
+                        "WHERE shard=? AND seq=? AND ordinal=?",
+                        (shard, frame["seq"], frame["ordinal"]),
+                    ).fetchone()
+                    if row != (frame["audience"], frame["actor_id"]):
+                        raise ValueError("effect acknowledgement actor mismatch")
+                    ledger.acknowledge_effect(
+                        shard, actor.holder, actor.epoch, frame["seq"], frame["ordinal"]
+                    )
+                    answer = {"kind": "response", "id": rpc_id}
                 elif frame["kind"] == "candidate":
                     candidate = actor.index.nearest(
                         frame["lat"],
@@ -114,9 +173,10 @@ def _worker_main(pipe, ledger_path, shard):
 
 
 class Worker:
-    def __init__(self, ledger_path, shard, on_effects):
+    def __init__(self, ledger_path, shard, on_effects, *, node=None):
         self.ledger_path, self.shard = ledger_path, shard
         self.on_effects = on_effects
+        self.node = node or shard
         self.context = multiprocessing.get_context("spawn")
         self.pipe = None
         self.process = None
@@ -125,6 +185,7 @@ class Worker:
         self.pending = {}
         self.sequence = 0
         self.send_lock = asyncio.Lock()
+        self.capacity = asyncio.Semaphore(64)
         self.epoch = None
         self.holder = None
         self.placement_version = None
@@ -133,7 +194,7 @@ class Worker:
         parent, child = self.context.Pipe()
         self.pipe = parent
         self.process = self.context.Process(
-            target=_worker_main, args=(child, self.ledger_path, self.shard)
+            target=_worker_main, args=(child, self.ledger_path, self.shard, self.node)
         )
         self.process.start()
         child.close()
@@ -166,6 +227,18 @@ class Worker:
             self.pending.clear()
 
     async def call(self, kind, **data):
+        async with self.capacity:
+            try:
+                async with asyncio.timeout(5):
+                    return await self._call(kind, **data)
+            except TimeoutError:
+                # Break blocked OS pipe operations before accepting another RPC.
+                # A retry observes the durable log after the supervisor restarts it.
+                if self.process is not None and self.process.is_alive():
+                    self.process.terminate()
+                raise
+
+    async def _call(self, kind, **data):
         if self.process is None or not self.process.is_alive():
             raise RuntimeError(f"shard {self.shard} unavailable")
         self.sequence += 1
@@ -175,7 +248,7 @@ class Worker:
         try:
             async with self.send_lock:
                 await asyncio.to_thread(_write, self.pipe, {"kind": kind, "id": rpc_id, **data})
-            result = await asyncio.wait_for(future, 5)
+            result = await future
             if "error" in result:
                 raise ValueError(result["error"])
             return result
