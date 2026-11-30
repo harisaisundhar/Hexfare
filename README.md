@@ -181,10 +181,13 @@ same path and ID to replay committed ingress. It supports greedy distance dispat
 See the [Phase 3 distributed plan](docs/plans/phase-3-distributed.md) for the remaining
 cross-shard and handoff gates.
 
-An experimental local cluster can be started with
+The local research cluster can be started with
 `hexfare cluster-serve --ledger-path artifacts/cluster.sqlite3 --shards s0 s1`.
-It uses separate shard processes and a loopback gateway. Its matching and recovery
-limitations are documented in the Phase 3 plan; it is a research prototype.
+It uses separate durable shard processes and a loopback gateway, with global retry,
+acknowledged effect delivery, worker supervision and fenced process handoff. See the
+[Phase 3 audit](docs/plans/phase-3-completion-audit.md) for guarantees, evidence and
+the limits of the single-machine research implementation. Replay the 100-seed fault
+campaign with `hexfare cluster-replay results/phase3/faults.json`.
 
 The [measurement ledger](docs/plans/phase-2-measurements.md) and checked-in
 [results](results/phase2/capacity/pooled.json) contain the road coverage evaluation, eight-process

@@ -69,7 +69,8 @@ request/assignment history to 500 entries; they are inspection views, not a comp
 An observer cannot issue domain commands.
 
 The demo and bench commands include reference clients. A new server starts a new world and run ID.
-The protocol has no restart reconciliation or cross-owner messages in this alpha.
+Standalone ephemeral serving starts a fresh world. Durable and cluster modes reconcile
+through preserved assignment identities and request retries as described below.
 
 ## Local cluster protocol
 

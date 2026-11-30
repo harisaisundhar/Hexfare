@@ -33,6 +33,7 @@ include = [
   "/docs/PROTOCOL.md", "/docs/plans",
   "/docs/RESEARCH.md", "/docs/ROUTING.md", "/examples",
   "/results/phase2",
+  "/results/phase3",
   "/scripts",
   "/.python-version",
 ]

@@ -1,0 +1,14 @@
+{
+  "campaign_replayed": 100,
+  "campaign_seeds": 100,
+  "errors": 0,
+  "failures": 0,
+  "format": "passed",
+  "python": "3.15.2",
+  "ruff": "passed",
+  "scope": "local single-machine research cluster",
+  "seconds": 50.169,
+  "skipped": 0,
+  "tests": 62,
+  "wheel_sdist": "passed"
+}

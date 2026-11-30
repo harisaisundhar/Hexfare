@@ -99,7 +99,29 @@ def _worker_main(pipe, ledger_path, shard, node):
                             event.lon,
                             req.deadline_us - req.created_us,
                         )
+                    expired = False
+                    if isinstance(event, Ride) and event.request_id not in actor.requests:
+                        deadline = ledger.retry_state(event.request_id)
+                        if deadline is not None:
+                            remaining = (deadline[0] - time.monotonic_ns()) // 1000
+                            expired = remaining <= 0
+                            event = Ride(
+                                event.request_id,
+                                event.rider_id,
+                                event.lat,
+                                event.lon,
+                                max(1, remaining),
+                            )
                     effects = effects_of(actor.step(event, now_us()))
+                    if expired:
+                        # Preserve the uncertain first-write boundary in the log,
+                        # but never publish an offer beyond the coordinator deadline.
+                        req = actor.requests[event.request_id]
+                        effects = effects_of(
+                            actor.step(
+                                Timer("request", event.request_id), max(now_us(), req.deadline_us)
+                            )
+                        )
                     answer = {"kind": "response", "id": rpc_id, "effects": effects}
                 elif frame["kind"] == "retired":
                     req = actor.requests.get(frame["request_id"])

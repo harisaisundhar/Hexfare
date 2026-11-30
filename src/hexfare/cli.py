@@ -95,6 +95,15 @@ def parser() -> argparse.ArgumentParser:
     cluster.add_argument("--ledger-path", required=True)
     cluster.add_argument("--shards", nargs="+", default=["s0", "s1"])
     cluster.add_argument("--port", type=int, default=8787)
+    faults = commands.add_parser(
+        "cluster-campaign", help="record deterministic durable fault schedules"
+    )
+    faults.add_argument("--out", required=True)
+    faults.add_argument("--seeds", type=int, default=100)
+    fault_replay = commands.add_parser(
+        "cluster-replay", help="re-execute a portable fault campaign"
+    )
+    fault_replay.add_argument("path")
     view.add_argument("path")
     view.add_argument("--port", type=int, default=8788)
     bench = commands.add_parser("bench", help="open-loop local serving smoke measurement")
@@ -245,6 +254,17 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     try:
+        if args.command in {"cluster-campaign", "cluster-replay"}:
+            from hexfare.cluster.campaign import campaign
+            from hexfare.cluster.campaign import replay as replay_campaign
+
+            result = (
+                campaign(args.out, args.seeds)
+                if args.command == "cluster-campaign"
+                else replay_campaign(args.path)
+            )
+            print(json.dumps(result, indent=2))
+            return
         if args.command == "cluster-serve":
             from hexfare.cluster.gateway import run as run_cluster
             from hexfare.runtime import run as run_async

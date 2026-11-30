@@ -1,5 +1,10 @@
 # Dispatch design
 
+Phase 3 adds a local multi-process cluster around durable dispatchers, a serialized
+gateway coordinator, epoch-fenced placement and acknowledged effects. See the
+[completion audit](plans/phase-3-completion-audit.md) for its safety boundaries.
+The single-authority semantics below remain the worker domain contract.
+
 The current implementation is the first single-authority increment of the revised architecture.
 One mutable dispatcher owns all obligations. It accepts typed commands and an integer monotonic
 time, and returns ordered effects. It has no sockets, async tasks, wall clock or global RNG.

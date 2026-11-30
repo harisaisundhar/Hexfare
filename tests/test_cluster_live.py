@@ -8,6 +8,8 @@ import signal
 import pytest
 
 from hexfare.cluster.gateway import Gateway
+from hexfare.cluster.ledger import Ledger
+from hexfare.cluster.ownership import ShardMap
 from hexfare.cluster.worker import Worker
 from hexfare.core.events import Accept, Register, Ride, encode_event
 from hexfare.load import Client
@@ -262,5 +264,28 @@ def test_peer_pause_times_out_and_terminates_worker(tmp_path):
         finally:
             await worker.close()
         assert not worker.process.is_alive()
+
+    asyncio.run(exercise())
+
+
+def test_first_delivery_after_coordinator_deadline_cannot_offer(tmp_path):
+    async def exercise():
+        path = tmp_path / "cluster.sqlite3"
+        ledger = Ledger(path)
+        ride = Ride("expired-before-forward", "r", 40.75, -73.98)
+        ledger.route_request(ride, ShardMap(1, ("s0",)))
+        ledger.begin_retry(ride)
+        ledger.db.execute("UPDATE retry_state SET deadline_ns=0")
+        ledger.close()
+        effects = []
+        worker = Worker(path, "s0", lambda _, batch: effects.extend(batch))
+        await worker.start()
+        try:
+            await worker.command(Register("d", 40.75, -73.98))
+            await worker.command(ride)
+            assert not any(e["kind"] == "Offer" for e in effects)
+            assert any(e["data"].get("status") == "deadline_exceeded" for e in effects)
+        finally:
+            await worker.close()
 
     asyncio.run(exercise())

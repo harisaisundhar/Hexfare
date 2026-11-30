@@ -31,10 +31,10 @@ todos:
     status: completed
   - id: p3-docs
     content: "Phase 3 revised scope: distributed authority design, placement/peer protocol, recovery evidence and docs"
-    status: pending
+    status: completed
   - id: p3-release
     content: "Phase 3 revised scope: two-process cross-shard ride, fenced handoff/recovery, fault tests and release gates"
-    status: pending
+    status: completed
   - id: p3-loom
     content: "Historical release/demo/social tasks: defer until distributed Phase 3 safety gates pass"
     status: pending
@@ -50,7 +50,9 @@ The working implementation and explicit remaining safety gates are tracked in
 [Phase 3 distributed plan](docs/plans/phase-3-distributed.md). The historical
 release-only Phase 3 below is retained as original context; it is no longer the
 completion criterion. Current code has stable identity ownership and a fenced,
-durable single-authority recovery slice. Cross-shard dispatch and handoff are pending.
+durable single-authority recovery slice. The subsequent completed implementation adds
+cross-shard dispatch, global retry, durable effects, worker recovery and handoff; see
+the [Phase 3 completion audit](docs/plans/phase-3-completion-audit.md) and results/phase3.
 
 ## Current implementation status — 29 November 2026
 

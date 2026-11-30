@@ -1,20 +1,12 @@
 # Implementation status
 
-The 30 November Phase 3 increment adds stable identity shard mapping, a SQLite
-ingress ledger with explicit epoch takeover, and replay of committed single-authority
-state and pending timers. It is the first recovery slice. Cross-shard request
-coordination and state migration remain open in the
-[Phase 3 distributed plan](plans/phase-3-distributed.md).
-The next increment adds operator-controlled versioned placement, two-process handoff
-proof, pinned request coordinator records and outbound authority metadata. The reference
-client can reject stale frames across reconnects when given a shared authority fence.
-The latest Phase 3 increment adds terminal-proof global retry across shards, persisted
-request deadlines and cancellation, delivery/actor acknowledgements for durable critical
-effects, and placement-aware worker restart. A real process kill after a durable accept
-with suppressed client delivery preserves the original assignment and effect identity.
-The full regression gate passed 57 tests before the final added crash-boundary case;
-the subsequent focused cluster/recovery gate passed 19 tests. Ruff and format checks
-pass. The distributed fault campaign and profiling gates remain open in the Phase 3 plan.
+Phase 3 is complete for the local multi-process research cluster. It adds stable ID
+ownership, durable coordination/global retry, acknowledged effects, worker supervision,
+local gateway exclusion and fenced process handoff. The final gate passed 62 tests,
+plus lint/format and wheel/sdist builds. The deterministic 100-seed campaign replayed
+without divergence. Raw receipts and timing samples are in results/phase3; see the
+[completion audit](plans/phase-3-completion-audit.md) for guarantees and limits.
+The sections below retain the earlier single-authority architecture context.
 
 The 29 November implementation provides the complete local single-authority lab workflow. The original build
 plan is a research input; its HRW geographic handoff and TTL-only restart recovery are superseded.
@@ -81,7 +73,7 @@ research or capacity measurements. Release verification is recorded in the
    recomputable pooled analysis. Short-window results vary and the longer control was generator
    invalid; see [measurement closeout](plans/phase-2-measurements.md).
 5. Incremental observer snapshots and larger map rendering budgets after measurement.
-6. Static driver-ID owners and request coordination; then durable recovery in a separate release.
+6. Replicated cross-machine storage, membership expansion and sustained cluster capacity measurement.
 
 Testing is intentionally focused for this implementation pass. Reference state machines, property
 testing, exhaustive schedules and a large compatibility matrix remain planned. See DESIGN.md for
