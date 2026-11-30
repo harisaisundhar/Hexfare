@@ -29,7 +29,8 @@ polish and promotion follow the verified distributed implementation.
 - [x] Stable identity HRW owner map with deterministic member ordering and movement
   independence. This is a primitive; membership change does not yet migrate state.
 - [x] Single-machine SQLite WAL ingress, synchronous durability, explicit epoch
-  takeover and old-epoch fencing. Replay restores commitments and pending timers.
+  takeover and old-epoch fencing. A pinned configuration and per-transition state
+  digest make divergent replay fail closed. Replay restores commitments and timers.
   Current durable serving remains a single authority; this is a recovery slice.
 - [ ] Add a versioned placement manifest and operator-controlled migration: quiesce
   old owner, transfer complete state plus last log sequence, atomically publish new
@@ -58,3 +59,7 @@ if it resets, the shard refuses automatic recovery. A new server run ID requires
 to reconnect and retry their original request IDs. The current wire protocol does not
 yet carry a shard-map version or reject stale delivered messages on the client. These
 are Phase 3 work items, not completed claims.
+
+The durable path currently computes a full state digest per command and uses synchronous
+SQLite writes in the event loop. It establishes a safety baseline, with throughput and
+latency still to be measured and improved before distributed capacity claims.

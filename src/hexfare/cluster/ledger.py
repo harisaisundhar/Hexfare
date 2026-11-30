@@ -19,37 +19,50 @@ class Fenced(RuntimeError):
 
 class Ledger:
     def __init__(self, path: str | Path):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=5, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(
             """
             CREATE TABLE IF NOT EXISTS epochs (
-                shard TEXT PRIMARY KEY, epoch INTEGER NOT NULL, holder TEXT NOT NULL
+                shard TEXT PRIMARY KEY, epoch INTEGER NOT NULL, holder TEXT NOT NULL,
+                config TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS ingress (
                 shard TEXT NOT NULL, seq INTEGER NOT NULL, epoch INTEGER NOT NULL,
                 now_us INTEGER NOT NULL, clock_ns INTEGER NOT NULL, command TEXT NOT NULL,
+                state_digest TEXT NOT NULL,
                 PRIMARY KEY (shard, seq)
             );
             """
         )
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(ingress)")}
+        epoch_columns = {row[1] for row in self.db.execute("PRAGMA table_info(epochs)")}
+        if "state_digest" not in columns or "config" not in epoch_columns:
+            self.db.close()
+            raise RuntimeError("ledger predates verified replay; migrate from a trusted backup")
 
     def close(self):
         self.db.close()
 
-    def claim(self, shard: str, holder: str) -> int:
+    def claim(self, shard: str, holder: str, config: str) -> int:
         """Explicit takeover; never automatically steals an apparently idle shard."""
-        if not shard or not holder:
-            raise ValueError("shard and holder are required")
+        if not shard or not holder or not config:
+            raise ValueError("shard, holder and configuration are required")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute("SELECT epoch FROM epochs WHERE shard=?", (shard,)).fetchone()
+            row = self.db.execute(
+                "SELECT epoch,config FROM epochs WHERE shard=?", (shard,)
+            ).fetchone()
+            if row and row[1] != config:
+                raise ValueError("shard configuration differs from durable history")
             epoch = row[0] + 1 if row else 1
             self.db.execute(
-                "INSERT INTO epochs(shard,epoch,holder) VALUES(?,?,?) "
+                "INSERT INTO epochs(shard,epoch,holder,config) VALUES(?,?,?,?) "
                 "ON CONFLICT(shard) DO UPDATE SET epoch=excluded.epoch,holder=excluded.holder",
-                (shard, epoch, holder),
+                (shard, epoch, holder, config),
             )
         return epoch
 
@@ -58,7 +71,7 @@ class Ledger:
         if row != (epoch, holder):
             raise Fenced(f"shard {shard} epoch {epoch} is no longer authoritative")
 
-    def append(self, shard: str, holder: str, epoch: int, now_us: int, event) -> int:
+    def append(self, shard: str, holder: str, epoch: int, now_us: int, event, digest: str) -> int:
         payload = json.dumps(encode_event(event), sort_keys=True, separators=(",", ":"))
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -68,16 +81,17 @@ class Ledger:
             ).fetchone()
             seq = row[0]
             self.db.execute(
-                "INSERT INTO ingress VALUES(?,?,?,?,?,?)",
-                (shard, seq, epoch, now_us, time.monotonic_ns(), payload),
+                "INSERT INTO ingress VALUES(?,?,?,?,?,?,?)",
+                (shard, seq, epoch, now_us, time.monotonic_ns(), payload, digest),
             )
         return seq
 
     def history(self, shard: str):
-        for seq, epoch, now_us, command in self.db.execute(
-            "SELECT seq,epoch,now_us,command FROM ingress WHERE shard=? ORDER BY seq", (shard,)
+        for seq, epoch, now_us, command, digest in self.db.execute(
+            "SELECT seq,epoch,now_us,command,state_digest FROM ingress WHERE shard=? ORDER BY seq",
+            (shard,),
         ):
-            yield seq, epoch, now_us, json.loads(command)
+            yield seq, epoch, now_us, json.loads(command), digest
 
     def elapsed_since_last_us(self, shard: str) -> int:
         row = self.db.execute(

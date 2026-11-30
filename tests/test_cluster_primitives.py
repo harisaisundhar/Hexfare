@@ -1,6 +1,7 @@
 """Crash recovery and epoch fencing at the durable shard boundary."""
 
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -8,6 +9,7 @@ from hexfare.cluster.durable import DurableShard
 from hexfare.cluster.ledger import Fenced, Ledger
 from hexfare.cluster.ownership import ShardMap
 from hexfare.core.events import Accept, Ping, Register, Ride, Timer
+from hexfare.core.model import Config
 from hexfare.server.host import Host
 
 
@@ -107,3 +109,26 @@ def test_live_host_reopens_durable_assignment(tmp_path):
         reopened.close()
 
     asyncio.run(exercise())
+
+
+def test_recovery_rejects_changed_config_or_divergent_state(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    ledger = Ledger(path)
+    shard = DurableShard(ledger, "s0")
+    shard.step(Register("d", 40.75, -73.98), 1)
+    with pytest.raises(ValueError, match="configuration"):
+        DurableShard(ledger, "s0", Config(radius_m=500))
+    ledger.db.execute("UPDATE ingress SET state_digest=? WHERE shard='s0'", ("0" * 64,))
+    with pytest.raises(ValueError, match="diverged"):
+        DurableShard(ledger, "s0")
+    ledger.close()
+
+
+def test_old_ledger_schema_fails_closed(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE ingress(shard TEXT, seq INTEGER, command TEXT)")
+    db.execute("CREATE TABLE epochs(shard TEXT, epoch INTEGER, holder TEXT)")
+    db.close()
+    with pytest.raises(RuntimeError, match="predates verified replay"):
+        Ledger(path)
