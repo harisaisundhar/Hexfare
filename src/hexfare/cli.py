@@ -86,6 +86,9 @@ def parser() -> argparse.ArgumentParser:
         cmd.add_argument("--drivers", type=int, default=60)
         cmd.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
         cmd.add_argument("--event-loop", choices=["asyncio", "uvloop"], default="asyncio")
+        if name == "serve":
+            cmd.add_argument("--ledger-path", help="local SQLite durable ingress ledger")
+            cmd.add_argument("--shard-id", help="stable identity for this durable authority")
     view = commands.add_parser("view", help="inspect a simulation replay in the browser")
     view.add_argument("path")
     view.add_argument("--port", type=int, default=8788)
@@ -489,6 +492,8 @@ def main() -> None:
                     args.http_port,
                     demo_drivers=args.drivers if args.command == "demo" else 0,
                     policy=args.policy,
+                    ledger_path=getattr(args, "ledger_path", None),
+                    shard_id=getattr(args, "shard_id", None),
                 ),
                 args.event_loop,
             )

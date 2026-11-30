@@ -175,6 +175,12 @@ research, including assumptions superseded by the implementation design. Depende
 influences are listed in [NOTICE](NOTICE). [Contributing](CONTRIBUTING.md) · MIT license.
 ## Phase 2 measurements
 
+Phase 3 recovery work has started. A local single-authority durability smoke can use
+`hexfare serve --ledger-path artifacts/shard.sqlite3 --shard-id s0`; restart with the
+same path and ID to replay committed ingress. It supports greedy distance dispatch.
+See the [Phase 3 distributed plan](docs/plans/phase-3-distributed.md) for the remaining
+cross-shard and handoff gates.
+
 The [measurement ledger](docs/plans/phase-2-measurements.md) and checked-in
 [results](results/phase2/capacity/pooled.json) contain the road coverage evaluation, eight-process
 10K-driver benchmark, matching comparison, synthetic event sensitivity and spatial index study.

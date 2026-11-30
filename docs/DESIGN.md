@@ -70,6 +70,12 @@ has a new run ID and accepts no commands from old runs. It does not recover acti
 state, or perform automatic failover. Stable driver-ID ownership and query fanout precede any future
 geographic handoff; durable commitments and reconciliation precede restart safety claims.
 
+The optional Phase 3 durable mode now replays a local SQLite ingress prefix and restores pending
+timers. An explicit takeover increments a shard epoch before replay; old writers fail closed on
+their next append. Clients reconnect under a new run ID and retry the original request IDs.
+This is one-machine process recovery. Peer coordination, client delivery fencing, state migration
+and replicated storage remain tracked in the [Phase 3 plan](plans/phase-3-distributed.md).
+
 ## Historical research world
 
 Coordinate-era CSV inputs become content-checked trip roots with source-row identities, fixed

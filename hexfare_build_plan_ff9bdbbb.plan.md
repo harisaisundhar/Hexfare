@@ -30,18 +30,27 @@ todos:
     content: "Phase 2 revised scope: local SVG/H3 inspector, road context, live observer and replay modes; no external tiles required"
     status: completed
   - id: p3-docs
-    content: "Phase 3: README, ACKNOWLEDGEMENTS, NOTICE, CHANGELOG, DESIGN"
+    content: "Phase 3 revised scope: distributed authority design, placement/peer protocol, recovery evidence and docs"
     status: pending
   - id: p3-release
-    content: "Phase 3: gates (pytest, ruff, sweep, bugs, leak grep), orphan main v0.1.0 commit + tag, push command"
+    content: "Phase 3 revised scope: two-process cross-shard ride, fenced handoff/recovery, fault tests and release gates"
     status: pending
   - id: p3-loom
-    content: "Phase 3: LinkedIn draft from measured numbers, private demo script, close ledger, suggest /work-sync"
+    content: "Historical release/demo/social tasks: defer until distributed Phase 3 safety gates pass"
     status: pending
 isProject: false
 ---
 
 # Hexfare: build plan (Phases 1-3)
+
+## Phase 3 scope update — 30 November 2026
+
+The requested Phase 3 is now distributed shards, authority handoff and recovery.
+The working implementation and explicit remaining safety gates are tracked in
+[Phase 3 distributed plan](docs/plans/phase-3-distributed.md). The historical
+release-only Phase 3 below is retained as original context; it is no longer the
+completion criterion. Current code has stable identity ownership and a fenced,
+durable single-authority recovery slice. Cross-shard dispatch and handoff are pending.
 
 ## Current implementation status — 29 November 2026
 

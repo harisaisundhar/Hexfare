@@ -40,6 +40,7 @@ class Host:
         self.connections: set[Connection] = set()
         self.tasks: set[asyncio.Task] = set()
         self.started_ns = time.monotonic_ns()
+        self.base_us = getattr(self.actor, "resume_us", 0)
         self.event_count = 0
         self.outbox_disconnects = 0
         self.handles: set = set()
@@ -91,7 +92,7 @@ class Host:
         return "\n".join(lines) + "\n"
 
     def now_us(self):
-        return (time.monotonic_ns() - self.started_ns) // 1000
+        return self.base_us + (time.monotonic_ns() - self.started_ns) // 1000
 
     def spawn(self, coroutine):
         task = asyncio.create_task(coroutine)
@@ -234,7 +235,8 @@ class Host:
                 "type": "Hello",
                 "schema_version": 1,
                 "run_id": self.run_id,
-                "ephemeral": True,
+                "ephemeral": not hasattr(self.actor, "epoch"),
+                "authority_epoch": getattr(self.actor, "epoch", None),
                 "environment": self.environment,
                 "policy": self.actor.config.policy,
             },
@@ -305,6 +307,8 @@ async def run(
     *,
     benchmark_control=None,
     benchmark_mode=False,
+    ledger_path=None,
+    shard_id=None,
 ):
     try:
         from websockets.asyncio.server import serve
@@ -312,7 +316,18 @@ async def run(
         raise RuntimeError("server requires: uv sync --extra serve") from exc
     from hexfare.core.model import Config
 
-    host = Host(Dispatcher(Config(policy=policy)))
+    ledger = None
+    if ledger_path is not None:
+        from hexfare.cluster.durable import DurableShard
+        from hexfare.cluster.ledger import Ledger
+
+        if shard_id is None:
+            raise ValueError("durable serving requires a shard ID")
+        ledger = Ledger(ledger_path)
+        actor = DurableShard(ledger, shard_id, Config(policy=policy))
+    else:
+        actor = Dispatcher(Config(policy=policy))
+    host = Host(actor)
     host.environment["gc_mode"] = "freeze_warmup" if benchmark_control else "default"
     host.environment["transport_ping_interval"] = None if benchmark_mode else 20
     gc_started = {}
@@ -346,6 +361,8 @@ async def run(
     gc.callbacks.append(observe_gc)
     consumer = host.spawn(host.consume())
     host.spawn(host.feed())
+    for schedule in getattr(actor, "pending_schedules", lambda: ())():
+        host._timer(schedule)
     try:
         async with serve(
             host.handler,
@@ -377,5 +394,7 @@ async def run(
             gc.unfreeze()
         gc.callbacks.remove(observe_gc)
         await host.close()
+        if ledger is not None:
+            ledger.close()
         http.shutdown()
         http.server_close()

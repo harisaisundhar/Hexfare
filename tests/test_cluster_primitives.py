@@ -1,0 +1,109 @@
+"""Crash recovery and epoch fencing at the durable shard boundary."""
+
+import asyncio
+
+import pytest
+
+from hexfare.cluster.durable import DurableShard
+from hexfare.cluster.ledger import Fenced, Ledger
+from hexfare.cluster.ownership import ShardMap
+from hexfare.core.events import Accept, Ping, Register, Ride, Timer
+from hexfare.server.host import Host
+
+
+def test_identity_owner_is_stable_across_location_and_membership_order():
+    first = ShardMap(1, ("west", "east", "north"))
+    reordered = ShardMap(1, ("north", "west", "east"))
+    for identity in ("d-1", "d-2", "d-3", "d-4"):
+        assert first.owner("driver", identity) == reordered.owner("driver", identity)
+    expanded = ShardMap(2, (*first.members, "south"))
+    for identity in map(str, range(1000)):
+        old = first.owner("driver", identity)
+        assert expanded.owner("driver", identity) in {old, "south"}
+
+
+def test_replay_preserves_commit_and_fences_old_epoch(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    first_ledger = Ledger(path)
+    first = DurableShard(first_ledger, "s0")
+    first.step(Register("d", 40.75, -73.98), 1)
+    first.step(Ping("d", 1, 1, 40.75, -73.98), 2)
+    offer = first.step(Ride("r", "customer", 40.75, -73.98), 3)
+    hold = next(effect.data["hold_id"] for effect in offer if effect.kind == "Offer")
+    first.step(Accept("d", 1, hold), 4)
+    committed = first.snapshot()
+    assert len(committed["assignments"]) == 1
+
+    second_ledger = Ledger(path)
+    second = DurableShard(second_ledger, "s0")
+    assert second.snapshot() == committed
+    assert second.epoch == first.epoch + 1
+    with pytest.raises(Fenced):
+        first.step(Ping("d", 1, 2, 40.75, -73.98), 5)
+    assert first.poisoned
+    assert second.snapshot()["assignments"] == committed["assignments"]
+    assert len(list(second_ledger.history("s0"))) == 4
+    first_ledger.close()
+    second_ledger.close()
+
+
+def test_pending_hold_timer_restored_and_duplicate_request_is_idempotent(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    before = Ledger(path)
+    shard = DurableShard(before, "s0")
+    shard.step(Register("d", 40.75, -73.98), 1)
+    shard.step(Ride("r", "customer", 40.75, -73.98), 2)
+    hold = next(iter(shard.holds.values()))
+    before.close()
+
+    after = Ledger(path)
+    recovered = DurableShard(after, "s0")
+    assert Host(recovered).now_us() >= recovered.now_us
+    schedules = recovered.pending_schedules()
+    assert {(s.kind, s.identity) for s in schedules} == {
+        ("hold", hold.hold_id),
+        ("request", "r"),
+    }
+    recovered.step(Timer("hold", hold.hold_id), hold.expires_us)
+    assert not recovered.holds
+    assert recovered.requests["r"].status == "no_supply"
+    recovered.step(Ride("r", "customer", 40.75, -73.98), hold.expires_us + 1)
+    assert len(recovered.requests) == 1
+    after.close()
+
+
+def test_rejected_command_does_not_poison_durable_shard(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.sqlite3")
+    shard = DurableShard(ledger, "s0")
+    with pytest.raises(ValueError):
+        shard.step(Register("d", 100.0, 0.0), 1)
+    assert not shard.poisoned
+    shard.step(Register("d", 40.75, -73.98), 2)
+    assert len(list(ledger.history("s0"))) == 1
+    ledger.close()
+
+
+def test_live_host_reopens_durable_assignment(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+
+    async def exercise():
+        ledger = Ledger(path)
+        host = Host(DurableShard(ledger, "s0"))
+        host.spawn(host.consume())
+        await host.submit(Register("d", 40.75, -73.98))
+        await host.submit(Ride("r", "customer", 40.75, -73.98))
+        hold = next(iter(host.actor.holds.values()))
+        await host.submit(Accept("d", 1, hold.hold_id))
+        assignment = next(iter(host.actor.assignments.values()))
+        await host.close()
+        ledger.close()
+
+        reopened = Ledger(path)
+        recovered = Host(DurableShard(reopened, "s0"))
+        assert recovered.actor.assignments[assignment.assignment_id] == assignment
+        assert recovered.actor.requests["r"].status == "committed"
+        assert recovered.now_us() >= recovered.actor.now_us
+        await recovered.close()
+        reopened.close()
+
+    asyncio.run(exercise())

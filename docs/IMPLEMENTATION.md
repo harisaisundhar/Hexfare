@@ -1,5 +1,11 @@
 # Implementation status
 
+The 30 November Phase 3 increment adds stable identity shard mapping, a SQLite
+ingress ledger with explicit epoch takeover, and replay of committed single-authority
+state and pending timers. It is the first recovery slice. Cross-shard request
+coordination and state migration remain open in the
+[Phase 3 distributed plan](plans/phase-3-distributed.md).
+
 The 29 November implementation provides the complete local single-authority lab workflow. The original build
 plan is a research input; its HRW geographic handoff and TTL-only restart recovery are superseded.
 
