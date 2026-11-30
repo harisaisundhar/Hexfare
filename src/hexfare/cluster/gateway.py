@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from hexfare.cluster.ledger import Fenced, Ledger
+from hexfare.cluster.lock import GatewayLock
 from hexfare.cluster.ownership import ShardMap
 from hexfare.cluster.worker import Worker
 from hexfare.core.events import Accept, Cancel, Complete, Disconnect, Ping, Register, Ride
@@ -24,6 +25,8 @@ class ClientRoute:
 
 class Gateway:
     def __init__(self, ledger_path, members: tuple[str, ...]):
+        self.ledger_path = ledger_path
+        self.lock = GatewayLock(ledger_path)
         self.ledger = Ledger(ledger_path)
         self.map = ShardMap(1, members)
         self.ledger.pin_members(self.map.members)
@@ -35,14 +38,37 @@ class Gateway:
         self.connections: set[ClientRoute] = set()
         self.tasks: set[asyncio.Task] = set()
         self.dispatch_lock = asyncio.Lock()
+        self.closing = False
 
     async def start(self):
         try:
+            self.lock.acquire()
             for worker in self.workers.values():
                 await worker.start()
+            self._spawn(self._supervise())
         except BaseException:
             await self.close()
             raise
+
+    async def _supervise(self):
+        while not self.closing:
+            await asyncio.sleep(0.25)
+            for shard, worker in tuple(self.workers.items()):
+                if worker.process is None or worker.process.is_alive():
+                    continue
+                async with self.dispatch_lock:
+                    if self.closing:
+                        return
+                    for (role, identity), route in tuple(self.routes.items()):
+                        if role == "driver" and self.map.owner("driver", identity) == shard:
+                            self._spawn(route.socket.close(code=1012, reason="shard restarted"))
+                    await worker.close()
+                    replacement = Worker(self.ledger_path, shard, self._effects)
+                    self.workers[shard] = replacement
+                    try:
+                        await replacement.start()
+                    except (RuntimeError, TimeoutError, OSError):
+                        await replacement.close()
 
     def _send(self, route: ClientRoute, payload):
         if route.outbox.full():
@@ -197,6 +223,7 @@ class Gateway:
             await asyncio.gather(writer, return_exceptions=True)
 
     async def close(self):
+        self.closing = True
         for route in tuple(self.connections):
             await route.socket.close()
         for worker in self.workers.values():
@@ -205,6 +232,7 @@ class Gateway:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.ledger.close()
+        self.lock.close()
 
 
 async def run(ledger_path, members: tuple[str, ...], port=8787):

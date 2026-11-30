@@ -76,3 +76,27 @@ def test_cluster_rejects_unmigrated_membership_change(tmp_path):
     gateway.ledger.close()
     with pytest.raises(ValueError, match="membership changed"):
         Gateway(path, ("s0", "s1", "s2"))
+
+
+def test_gateway_lock_and_worker_recovery(tmp_path):
+    async def exercise():
+        path = tmp_path / "cluster.sqlite3"
+        gateway = Gateway(path, ("s0", "s1"))
+        await gateway.start()
+        rival = Gateway(path, ("s0", "s1"))
+        try:
+            with pytest.raises(RuntimeError, match="another gateway"):
+                await rival.start()
+            old = gateway.workers["s0"]
+            old.process.kill()
+            async with asyncio.timeout(10):
+                while gateway.workers["s0"] is old or gateway.workers["s0"].epoch is None:
+                    await asyncio.sleep(0.05)
+            assert gateway.workers["s0"].epoch > old.epoch
+        finally:
+            await gateway.close()
+        replacement = Gateway(path, ("s0", "s1"))
+        await replacement.start()
+        await replacement.close()
+
+    asyncio.run(exercise())

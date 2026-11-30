@@ -48,8 +48,11 @@ polish and promotion follow the verified distributed implementation.
   and marks recovered drivers offline. The coordinator currently runs in the gateway,
   which serializes client commands. A selected shard may lose its candidate between
   query and reservation, and retries after a decline only search that shard. Durable
-  pending-effect delivery, global retry, partition handling, supervised worker restart
-  and competing gateway fencing remain required.
+  pending-effect delivery, global retry and partition handling remain required. A
+  supervisor now restarts a failed local worker, fences its previous epoch and closes
+  its driver connections for explicit re-registration. A nonblocking OS file lock
+  excludes another gateway using the same ledger on the same host; process exit
+  releases it. This is not a distributed lease across machines or filesystems.
 - [ ] Run at least two real shard processes with direct driver ownership and cross-shard
   rides. Prove one active assignment per driver through duplicate requests, delayed
   acknowledgements, peer loss and reassignment.
