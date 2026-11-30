@@ -181,6 +181,11 @@ same path and ID to replay committed ingress. It supports greedy distance dispat
 See the [Phase 3 distributed plan](docs/plans/phase-3-distributed.md) for the remaining
 cross-shard and handoff gates.
 
+An experimental local cluster can be started with
+`hexfare cluster-serve --ledger-path artifacts/cluster.sqlite3 --shards s0 s1`.
+It uses separate shard processes and a loopback gateway. Its matching and recovery
+limitations are documented in the Phase 3 plan; it is a research prototype.
+
 The [measurement ledger](docs/plans/phase-2-measurements.md) and checked-in
 [results](results/phase2/capacity/pooled.json) contain the road coverage evaluation, eight-process
 10K-driver benchmark, matching comparison, synthetic event sensitivity and spatial index study.

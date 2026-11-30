@@ -91,6 +91,10 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--shard-id", help="stable identity for this durable authority")
             cmd.add_argument("--node-id", help="placement node; defaults to shard ID")
     view = commands.add_parser("view", help="inspect a simulation replay in the browser")
+    cluster = commands.add_parser("cluster-serve", help="run local durable shard processes")
+    cluster.add_argument("--ledger-path", required=True)
+    cluster.add_argument("--shards", nargs="+", default=["s0", "s1"])
+    cluster.add_argument("--port", type=int, default=8787)
     view.add_argument("path")
     view.add_argument("--port", type=int, default=8788)
     bench = commands.add_parser("bench", help="open-loop local serving smoke measurement")
@@ -241,6 +245,12 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     try:
+        if args.command == "cluster-serve":
+            from hexfare.cluster.gateway import run as run_cluster
+            from hexfare.runtime import run as run_async
+
+            run_async(run_cluster(args.ledger_path, tuple(args.shards), args.port), "asyncio")
+            return
         if args.command == "handoff-shard":
             from hexfare.cluster.ledger import Ledger
 

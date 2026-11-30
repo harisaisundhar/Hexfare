@@ -1,0 +1,205 @@
+"""A durable dispatcher in its own process with bounded local JSON IPC."""
+
+import asyncio
+import heapq
+import json
+import multiprocessing
+import time
+from dataclasses import asdict
+
+from hexfare.cluster.durable import DurableShard
+from hexfare.cluster.ledger import Ledger
+from hexfare.core.effects import Schedule, Send
+from hexfare.core.events import Disconnect, Timer, decode_event, encode_event
+
+MAX_IPC_BYTES = 65_536
+
+
+def _write(pipe, value):
+    payload = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+    if len(payload) > MAX_IPC_BYTES:
+        raise ValueError("peer frame exceeds 64 KiB")
+    pipe.send_bytes(payload)
+
+
+def _read(pipe):
+    return json.loads(pipe.recv_bytes(MAX_IPC_BYTES))
+
+
+def _worker_main(pipe, ledger_path, shard):
+    ledger = Ledger(ledger_path)
+    try:
+        actor = DurableShard(ledger, shard)
+        origin_ns = time.monotonic_ns()
+        origin_us = actor.resume_us
+        timers = []
+        sequence = 0
+
+        def now_us():
+            return origin_us + (time.monotonic_ns() - origin_ns) // 1000
+
+        def effects_of(effects):
+            nonlocal sequence
+            messages = []
+            for effect in effects:
+                if isinstance(effect, Schedule):
+                    sequence += 1
+                    heapq.heappush(
+                        timers,
+                        (effect.at_us, sequence, effect.kind, effect.identity),
+                    )
+                elif isinstance(effect, Send):
+                    messages.append(asdict(effect))
+                else:
+                    raise RuntimeError("cluster workers support greedy dispatch only")
+            return messages
+
+        # Connections do not survive process restart. Preserve active trips, but
+        # do not offer work until each driver has explicitly re-registered.
+        for driver in tuple(actor.drivers.values()):
+            if driver.online:
+                effects_of(actor.step(Disconnect(driver.driver_id, driver.session), now_us()))
+        effects_of(actor.pending_schedules())
+        _write(
+            pipe,
+            {
+                "kind": "ready",
+                "epoch": actor.epoch,
+                "holder": actor.holder,
+                "placement_version": actor.placement_version,
+            },
+        )
+        while True:
+            while timers and timers[0][0] <= now_us():
+                _, _, kind, identity = heapq.heappop(timers)
+                effects = effects_of(actor.step(Timer(kind, identity), now_us()))
+                if effects:
+                    _write(pipe, {"kind": "effects", "effects": effects})
+            timeout = max(0, (timers[0][0] - now_us()) / 1e6) if timers else 0.5
+            if not pipe.poll(min(timeout, 0.5)):
+                continue
+            frame = _read(pipe)
+            if frame["kind"] == "stop":
+                return
+            rpc_id = frame["id"]
+            try:
+                if frame["kind"] == "command":
+                    effects = effects_of(actor.step(decode_event(frame["event"]), now_us()))
+                    answer = {"kind": "response", "id": rpc_id, "effects": effects}
+                elif frame["kind"] == "candidate":
+                    candidate = actor.index.nearest(
+                        frame["lat"],
+                        frame["lon"],
+                        actor.config.radius_m,
+                        eligible=lambda identity: (
+                            now_us() - actor.drivers[identity].seen_us <= actor.config.freshness_us
+                        ),
+                        bucket_mm=actor.config.speed_mps,
+                    )
+                    answer = {
+                        "kind": "response",
+                        "id": rpc_id,
+                        "candidate": None
+                        if candidate is None
+                        else [round(candidate[0] / actor.config.speed_mps), candidate[1]],
+                    }
+                else:
+                    raise ValueError("unsupported peer operation")
+            except (ValueError, TypeError, KeyError) as exc:
+                answer = {"kind": "response", "id": rpc_id, "error": str(exc)}
+            _write(pipe, answer)
+    finally:
+        ledger.close()
+        pipe.close()
+
+
+class Worker:
+    def __init__(self, ledger_path, shard, on_effects):
+        self.ledger_path, self.shard = ledger_path, shard
+        self.on_effects = on_effects
+        self.context = multiprocessing.get_context("spawn")
+        self.pipe = None
+        self.process = None
+        self.reader = None
+        self.ready = None
+        self.pending = {}
+        self.sequence = 0
+        self.send_lock = asyncio.Lock()
+        self.epoch = None
+        self.holder = None
+        self.placement_version = None
+
+    async def start(self):
+        parent, child = self.context.Pipe()
+        self.pipe = parent
+        self.process = self.context.Process(
+            target=_worker_main, args=(child, self.ledger_path, self.shard)
+        )
+        self.process.start()
+        child.close()
+        self.ready = asyncio.get_running_loop().create_future()
+        self.reader = asyncio.create_task(self._read_loop())
+        await asyncio.wait_for(self.ready, 10)
+
+    async def _read_loop(self):
+        try:
+            while True:
+                frame = await asyncio.to_thread(_read, self.pipe)
+                if frame["kind"] == "ready":
+                    self.epoch = frame["epoch"]
+                    self.holder = frame["holder"]
+                    self.placement_version = frame["placement_version"]
+                    self.ready.set_result(None)
+                elif frame["kind"] == "effects":
+                    self.on_effects(self, frame["effects"])
+                else:
+                    self.on_effects(self, frame.get("effects", []))
+                    future = self.pending.pop(frame["id"], None)
+                    if future is not None and not future.done():
+                        future.set_result(frame)
+        except (EOFError, OSError, ValueError, KeyError) as exc:
+            if self.ready is not None and not self.ready.done():
+                self.ready.set_exception(RuntimeError(f"shard {self.shard} failed to start: {exc}"))
+            for future in self.pending.values():
+                if not future.done():
+                    future.set_exception(RuntimeError(f"shard {self.shard} exited"))
+            self.pending.clear()
+
+    async def call(self, kind, **data):
+        if self.process is None or not self.process.is_alive():
+            raise RuntimeError(f"shard {self.shard} unavailable")
+        self.sequence += 1
+        rpc_id = self.sequence
+        future = asyncio.get_running_loop().create_future()
+        self.pending[rpc_id] = future
+        try:
+            async with self.send_lock:
+                await asyncio.to_thread(_write, self.pipe, {"kind": kind, "id": rpc_id, **data})
+            result = await asyncio.wait_for(future, 5)
+            if "error" in result:
+                raise ValueError(result["error"])
+            return result
+        finally:
+            self.pending.pop(rpc_id, None)
+
+    async def command(self, event):
+        return await self.call("command", event=encode_event(event))
+
+    async def candidate(self, lat, lon):
+        return (await self.call("candidate", lat=lat, lon=lon))["candidate"]
+
+    async def close(self):
+        if self.process is not None and self.process.is_alive():
+            try:
+                await asyncio.wait_for(asyncio.to_thread(_write, self.pipe, {"kind": "stop"}), 1)
+                await asyncio.wait_for(asyncio.to_thread(self.process.join, 2), 3)
+            except (TimeoutError, OSError):
+                pass
+            if self.process.is_alive():
+                self.process.terminate()
+                await asyncio.to_thread(self.process.join, 2)
+        if self.pipe is not None:
+            self.pipe.close()
+        if self.reader is not None:
+            self.reader.cancel()
+            await asyncio.gather(self.reader, return_exceptions=True)

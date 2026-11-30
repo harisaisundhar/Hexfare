@@ -42,6 +42,14 @@ polish and promotion follow the verified distributed implementation.
   timeout handling, stable request routing and global candidate ordering. The ledger
   now pins a request ID and payload to its first coordinator across map versions;
   peer execution and candidate fanout remain open.
+- [ ] Harden the experimental `cluster-serve` path. It starts one worker process per
+  shard over bounded inherited local pipes, fans candidate queries out, pins an
+  executor before dispatch and replays committed results on retry. It pins membership
+  and marks recovered drivers offline. The coordinator currently runs in the gateway,
+  which serializes client commands. A selected shard may lose its candidate between
+  query and reservation, and retries after a decline only search that shard. Durable
+  pending-effect delivery, global retry, partition handling, supervised worker restart
+  and competing gateway fencing remain required.
 - [ ] Run at least two real shard processes with direct driver ownership and cross-shard
   rides. Prove one active assignment per driver through duplicate requests, delayed
   acknowledgements, peer loss and reassignment.

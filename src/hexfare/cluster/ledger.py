@@ -44,6 +44,12 @@ class Ledger:
                 request_id TEXT PRIMARY KEY, payload TEXT NOT NULL,
                 coordinator TEXT NOT NULL, map_version INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS execution_routes (
+                request_id TEXT PRIMARY KEY, shard TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cluster_manifest (
+                id INTEGER PRIMARY KEY CHECK(id=1), members TEXT NOT NULL
+            );
             """
         )
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(ingress)")}
@@ -54,6 +60,16 @@ class Ledger:
 
     def close(self):
         self.db.close()
+
+    def pin_members(self, members: tuple[str, ...]):
+        encoded = json.dumps(sorted(members), separators=(",", ":"))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT members FROM cluster_manifest WHERE id=1").fetchone()
+            if row is None:
+                self.db.execute("INSERT INTO cluster_manifest VALUES(1,?)", (encoded,))
+            elif row[0] != encoded:
+                raise ValueError("cluster membership changed without migration")
 
     def claim(self, shard: str, holder: str, config: str, node: str) -> int:
         """Explicit takeover; never automatically steals an apparently idle shard."""
@@ -130,6 +146,33 @@ class Ledger:
                 (request_id, payload, coordinator, shard_map.version),
             )
         return coordinator, shard_map.version
+
+    def executor(self, request_id: str) -> str | None:
+        row = self.db.execute(
+            "SELECT shard FROM execution_routes WHERE request_id=?", (request_id,)
+        ).fetchone()
+        return row[0] if row else None
+
+    def bind_executor(self, request_id: str, shard: str) -> str:
+        """Fix the sole driver-owner executor before forwarding a Ride."""
+        if not shard:
+            raise ValueError("executor shard is required")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if (
+                self.db.execute(
+                    "SELECT 1 FROM request_routes WHERE request_id=?", (request_id,)
+                ).fetchone()
+                is None
+            ):
+                raise ValueError("request must be routed before executor binding")
+            row = self.db.execute(
+                "SELECT shard FROM execution_routes WHERE request_id=?", (request_id,)
+            ).fetchone()
+            if row is not None:
+                return row[0]
+            self.db.execute("INSERT INTO execution_routes VALUES(?,?)", (request_id, shard))
+        return shard
 
     def assert_owner(self, shard: str, holder: str, epoch: int):
         row = self.db.execute("SELECT epoch,holder FROM epochs WHERE shard=?", (shard,)).fetchone()
