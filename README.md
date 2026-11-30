@@ -1,14 +1,14 @@
 # Hexfare
 
-**Dispatch rides. Inject faults. Replay the decisions.**
+**Dispatch happens. Replay it.**
 
-A ride-dispatch research lab with one core and two ways to run it: a deterministic
-simulator and a durable local cluster. Watch drivers move, compare matching policies,
-and reproduce the failures behind a decision.
+A ride-dispatch lab where bad timing leaves good evidence. Run a city, inject a fault,
+and trace a ride from offer to commitment. One dispatch core powers both a deterministic
+simulator and a durable local cluster.
 
 Python 3.13+ · Research alpha · [MIT](LICENSE)
 
-[Quick start](#quick-start) · [Architecture](#architecture) · [Break & replay](#break--replay) · [Evidence](#evidence) · [Contribute](CONTRIBUTING.md)
+[Quick start](#quick-start) · [Architecture](#architecture) · [Pick a route](#pick-a-route) · [The receipts](#the-receipts) · [Contribute](CONTRIBUTING.md)
 
 ## Quick start
 
@@ -22,7 +22,8 @@ uv run hexfare demo
 ```
 
 Open **http://127.0.0.1:8788**. Explore a synthetic city, inspect a driver, and follow
-a ride from offer to commitment. No API keys or datasets required.
+a ride from offer to commitment. Your first fare is synthetic; the decisions are real.
+No API keys or datasets required.
 
 ## Architecture
 
@@ -51,9 +52,14 @@ each driver's shard owns its holds and assignments. The gateway coordinates sear
 and retries. Workers journal decisions before delivery and recover under fenced epochs.
 [Design](docs/DESIGN.md) · [Wire protocol](docs/PROTOCOL.md) · [Recovery guarantees](docs/plans/phase-3-completion-audit.md)
 
-## Break & replay
+## Pick a route
 
-Record a city, verify its execution, then explore it:
+Expand a route and take Hexfare for a spin.
+
+<details>
+<summary><strong>🧭 Follow a ride from seed to replay</strong></summary>
+
+Record a city, verify its execution, then pause, step and seek through it:
 
 ```sh
 uv run hexfare sim --seed 42 --out artifacts/city.json
@@ -61,17 +67,44 @@ uv run hexfare replay artifacts/city.json
 uv run hexfare view artifacts/city.json
 ```
 
-Try `uv run hexfare bugs` for two planted-bug demonstrations. Each saves a failure
-bundle you can replay and reduce with `hexfare minimize <bundle> --out <dir>`.
+Same recorded inputs. Same decisions. A trace you can inspect.
 
-Replay the recorded fault campaign, or start the durable cluster:
+</details>
+
+<details>
+<summary><strong>🐛 Give dispatch a deliberately bad day</strong></summary>
+
+```sh
+uv run hexfare bugs
+```
+
+Two planted-bug demonstrations, each paired with a healthy control. The command saves
+failure bundles you can replay with `hexfare replay <bundle>` and shrink with
+`hexfare minimize <bundle> --out <dir>`. A smaller scenario, with the same failure.
+
+</details>
+
+<details>
+<summary><strong>🧱 Meet the shards. Keep the commitments.</strong></summary>
+
+Replay the 100-seed virtual fault campaign:
 
 ```sh
 uv run hexfare cluster-replay results/phase3/faults.json
+```
+
+Or start two durable workers behind a local gateway:
+
+```sh
 uv run hexfare cluster-serve --ledger-path artifacts/cluster.sqlite3 --shards s0 s1
 ```
 
-## Evidence
+Accepted rides survive worker restart. The [recovery audit](docs/plans/phase-3-completion-audit.md)
+shows the real process-kill tests and the limits of that promise.
+
+</details>
+
+## The receipts
 
 - **Compare policies.** Greedy and batch matching, historical trip inputs, movement
   and frozen road networks. [Research](docs/RESEARCH.md) · [Road models](docs/ROUTING.md)
@@ -85,5 +118,5 @@ The cluster runs on **one machine with shared SQLite**. Replicated storage, mach
 recovery and public authentication are future work. Exact replay requires compatible
 code and dependencies.
 
-Want to help? Start with [contributing](CONTRIBUTING.md), explore the
-[dispatch core](src/hexfare/core/dispatch.py), or bring a reproducible failure.
+Bug reports welcome. Replays especially. Start with [contributing](CONTRIBUTING.md),
+explore the [dispatch core](src/hexfare/core/dispatch.py), or bring a reproducible failure.
