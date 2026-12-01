@@ -11,6 +11,7 @@ from hexfare.cluster.durable import DurableShard
 from hexfare.cluster.ledger import Ledger
 from hexfare.core.effects import Schedule, Send
 from hexfare.core.events import Disconnect, Ride, Timer, decode_event, encode_event
+from hexfare.core.model import record
 
 MAX_IPC_BYTES = 65_536
 
@@ -24,6 +25,150 @@ def _write(pipe, value):
 
 def _read(pipe):
     return json.loads(pipe.recv_bytes(MAX_IPC_BYTES))
+
+
+def _inspection(actor, ledger, shard, now_us, frame):
+    """Read-only RPC on the worker owner loop, with a hard transport-size bound."""
+    resource = frame.get("resource", "summary")
+    offset = max(0, int(frame.get("offset", 0)))
+    limit = max(1, min(100, int(frame.get("limit", 50))))
+    request_id = frame.get("request_id", "")
+    base = {
+        "shard_id": shard,
+        "authority_epoch": actor.epoch,
+        "placement_version": actor.placement_version,
+        "sequence": actor.next_seq - 1,
+        "observed_us": now_us,
+    }
+    if resource == "summary":
+        pending = ledger.db.execute(
+            "SELECT count(*) FROM outbox WHERE shard=? AND acknowledged=0", (shard,)
+        ).fetchone()[0]
+        return {
+            **base,
+            "stats": {
+                "drivers": len(actor.drivers),
+                "requests": len(actor.requests),
+                "committed": len(actor.assignments),
+                "active": sum(a.status == "active" for a in actor.assignments.values()),
+                "idle": sum(
+                    d.online
+                    and not d.hold_id
+                    and not d.assignment_id
+                    and now_us - d.seen_us <= actor.config.freshness_us
+                    for d in actor.drivers.values()
+                ),
+            },
+            "pending_effects": pending,
+        }
+    if resource == "events":
+        query = "SELECT seq,epoch,now_us,command FROM ingress WHERE shard=?"
+        params = [shard]
+        if request_id:
+            query += (
+                " AND (json_extract(command,'$.data.request_id')=? OR seq IN "
+                "(SELECT seq FROM outbox WHERE shard=? AND json_extract(data,'$.request_id')=?)"
+                " OR json_extract(command,'$.data.assignment_id') IN "
+                "(SELECT json_extract(data,'$.assignment_id') FROM outbox WHERE shard=? "
+                "AND json_extract(data,'$.request_id')=?)"
+                " OR json_extract(command,'$.data.hold_id') IN "
+                "(SELECT json_extract(data,'$.hold_id') FROM outbox WHERE shard=? "
+                "AND json_extract(data,'$.request_id')=?)"
+                " OR (json_extract(command,'$.type')='Timer' AND "
+                "((json_extract(command,'$.data.kind')='request' AND "
+                "json_extract(command,'$.data.identity')=?) OR "
+                "(json_extract(command,'$.data.kind')='hold' AND "
+                "json_extract(command,'$.data.identity') IN "
+                "(SELECT json_extract(data,'$.hold_id') FROM outbox WHERE shard=? "
+                "AND json_extract(data,'$.request_id')=?)))))"
+            )
+            params += [
+                request_id,
+                shard,
+                request_id,
+                shard,
+                request_id,
+                shard,
+                request_id,
+                request_id,
+                shard,
+                request_id,
+            ]
+        total = ledger.db.execute("SELECT count(*) FROM (" + query + ")", params).fetchone()[0]
+        rows = ledger.db.execute(query + " ORDER BY seq LIMIT ? OFFSET ?", [*params, limit, offset])
+        items = []
+        for seq, epoch, at_us, command in rows:
+            from hexfare.lab.links import event_links
+
+            command = json.loads(command)
+            data = command.get("data", {})
+            hold_id = data.get("hold_id")
+            if command.get("type") == "Timer" and data.get("kind") == "hold":
+                hold_id = data.get("identity")
+            hold_requests = {}
+            if hold_id:
+                offered = ledger.db.execute(
+                    "SELECT json_extract(data,'$.request_id') FROM outbox WHERE shard=? "
+                    "AND kind='Offer' AND json_extract(data,'$.hold_id')=? LIMIT 1",
+                    (shard, hold_id),
+                ).fetchone()
+                if offered:
+                    hold_requests[hold_id] = offered[0]
+            effects = [
+                {"type": kind, "data": json.loads(data), "effect_id": [seq, ordinal]}
+                for ordinal, kind, data in ledger.db.execute(
+                    "SELECT ordinal,kind,data FROM outbox WHERE shard=? AND seq=? ORDER BY ordinal",
+                    (shard, seq),
+                )
+            ]
+            items.append(
+                {
+                    "sequence": seq,
+                    "index": seq,
+                    "at_us": at_us,
+                    "authority_epoch": epoch,
+                    "shard_id": shard,
+                    "event": command,
+                    "effects": effects,
+                    "effects_scope": "durable delivery effects only",
+                    **event_links(command, effects, actor, hold_requests),
+                }
+            )
+    else:
+        if resource not in {"requests", "drivers", "assignments", "holds"}:
+            raise ValueError("unsupported inspection resource")
+        records = getattr(actor, resource).values()
+        if resource == "requests":
+            search = str(frame.get("search", "")).lower()
+            status = frame.get("status", "")
+            records = (
+                r
+                for r in records
+                if (not search or search in r.request_id.lower())
+                and (not status or r.status == status)
+            )
+            records = sorted(records, key=lambda r: (r.created_us, r.request_id))
+        else:
+            if frame.get("status") and resource == "assignments":
+                records = (r for r in records if r.status == frame["status"])
+            records = sorted(
+                records,
+                key=lambda r: getattr(
+                    r,
+                    {"drivers": "driver_id", "assignments": "assignment_id", "holds": "hold_id"}[
+                        resource
+                    ],
+                ),
+            )
+        total = len(records)
+        items = [record(r) for r in records[offset : offset + limit]]
+    result = {**base, "items": items, "total": total, "offset": offset}
+    while items and len(json.dumps(result, separators=(",", ":")).encode()) > MAX_IPC_BYTES - 512:
+        items.pop()
+    if total > offset and not items:
+        raise ValueError("inspection item exceeds peer frame size")
+    result["next_offset"] = offset + len(items) if offset + len(items) < total else None
+    return result
 
 
 def _worker_main(pipe, ledger_path, shard, node):
@@ -88,7 +233,13 @@ def _worker_main(pipe, ledger_path, shard, node):
                 return
             rpc_id = frame["id"]
             try:
-                if frame["kind"] == "command":
+                if frame["kind"] == "inspect":
+                    answer = {
+                        "kind": "response",
+                        "id": rpc_id,
+                        "inspection": _inspection(actor, ledger, shard, now_us(), frame),
+                    }
+                elif frame["kind"] == "command":
                     event = decode_event(frame["event"])
                     if isinstance(event, Ride) and event.request_id in actor.requests:
                         req = actor.requests[event.request_id]

@@ -48,9 +48,35 @@ def road_model(args):
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="hexfare", description="The replayable dispatch laboratory")
+    root = argparse.ArgumentParser(
+        prog="hexfare",
+        description="The replayable dispatch laboratory. Start with: hexfare lab",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Choose a task:
+  Workspace   lab                         create, inspect and compare in the browser
+  Run         sim, historical, serve, demo
+  Inspect     view, replay, cluster-replay
+  Compare     research, compare, bench-report
+  Break       bugs, minimize, sweep, cluster-campaign
+  Data        import-tlc, fetch-tlc, import-roads, fetch-roads,
+              calibrate-travel, evaluate-travel
+  Operations  cluster-serve, handoff-shard, bench, bench-multi, phase2-experiments
+
+Existing command spellings remain supported. Use COMMAND --help for its options.""",
+    )
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True)
+    lab = commands.add_parser("lab", help="open the local investigation workspace")
+    lab.add_argument("--workspace", default="artifacts/lab", help="persistent workspace directory")
+    lab.add_argument("--port", type=int, default=8788, help="loopback HTTP port")
+    lab.add_argument(
+        "--open",
+        dest="open_paths",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="import an existing artifact; repeat to open several",
+    )
     sim = commands.add_parser("sim", help="simulate an offline synthetic city")
     sim.add_argument("--seed", type=int, default=42)
     sim.add_argument("--drivers", type=int, default=100)
@@ -77,12 +103,17 @@ def parser() -> argparse.ArgumentParser:
     sweep.add_argument("--out", default="artifacts/sweep.json")
     sweep.add_argument("--failure-dir", default="artifacts/failures")
     for name, help_text in [
-        ("serve", "run the ephemeral WebSocket authority"),
+        ("serve", "run a local WebSocket authority (optional durable ledger)"),
         ("demo", "run a local live city and inspector"),
     ]:
         cmd = commands.add_parser(name, help=help_text)
         cmd.add_argument("--port", type=int, default=8787)
         cmd.add_argument("--http-port", type=int, default=8788)
+        cmd.add_argument(
+            "--no-inspector",
+            action="store_true",
+            help="serve the dispatch protocol without an HTTP inspector",
+        )
         cmd.add_argument("--drivers", type=int, default=60)
         cmd.add_argument("--policy", choices=["greedy", "batch"], default="greedy")
         cmd.add_argument("--event-loop", choices=["asyncio", "uvloop"], default="asyncio")
@@ -90,7 +121,9 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--ledger-path", help="local SQLite durable ingress ledger")
             cmd.add_argument("--shard-id", help="stable identity for this durable authority")
             cmd.add_argument("--node-id", help="placement node; defaults to shard ID")
-    view = commands.add_parser("view", help="inspect a simulation replay in the browser")
+    view = commands.add_parser(
+        "view", help="open a run, failure, study or campaign in the workspace"
+    )
     cluster = commands.add_parser("cluster-serve", help="run local durable shard processes")
     cluster.add_argument("--ledger-path", required=True)
     cluster.add_argument("--shards", nargs="+", default=["s0", "s1"])
@@ -106,6 +139,7 @@ def parser() -> argparse.ArgumentParser:
     fault_replay.add_argument("path")
     view.add_argument("path")
     view.add_argument("--port", type=int, default=8788)
+    view.add_argument("--workspace", default="artifacts/lab", help="persistent import workspace")
     bench = commands.add_parser("bench", help="open-loop local serving smoke measurement")
     bench.add_argument("--url", default="ws://127.0.0.1:8787")
     bench.add_argument("--drivers", type=int, default=100)
@@ -254,6 +288,11 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     try:
+        if args.command == "lab":
+            from hexfare.lab.server import run as run_lab
+
+            run_lab(args.workspace, args.port, args.open_paths)
+            return
         if args.command in {"cluster-campaign", "cluster-replay"}:
             from hexfare.cluster.campaign import campaign
             from hexfare.cluster.campaign import replay as replay_campaign
@@ -541,7 +580,7 @@ def main() -> None:
             run_async(
                 run(
                     args.port,
-                    args.http_port,
+                    None if args.no_inspector else args.http_port,
                     demo_drivers=args.drivers if args.command == "demo" else 0,
                     policy=args.policy,
                     ledger_path=getattr(args, "ledger_path", None),
@@ -553,7 +592,7 @@ def main() -> None:
         elif args.command == "view":
             from hexfare.server.viewer import serve_replay
 
-            serve_replay(Path(args.path), args.port)
+            serve_replay(Path(args.path), args.port, args.workspace)
         elif args.command == "bench":
             from hexfare.load import benchmark
 

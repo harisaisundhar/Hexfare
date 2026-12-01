@@ -1,202 +1,112 @@
-const $ = id => document.getElementById(id);
-const namespace = "http://www.w3.org/2000/svg";
-let state = null, selected = null, frames = [], frameIndex = 0, playing = true;
-let roadGraph = null;
-function routeLine(points) {return points.map(([lat,lon],i) => `${i ? "L" : "M"}${point(lat,lon).join(",")}`).join(" ");}
-const extent = { west: -74.01, east: -73.96, south: 40.72, north: 40.79 };
-function point(lat, lon) {
-  return [(lon - extent.west) / (extent.east - extent.west) * 920,
-    620 - (lat - extent.south) / (extent.north - extent.south) * 620];
+import { api, post, setToken, query } from './api.js';
+import { $, escape, human, badge, count, number, percent, date, empty, loading, errorHTML, patch, toast, notice, busy, jobHTML, dataDetails, field, select } from './ui.js';
+import { setFormDependencies, scenarioHTML, bindScenario, studyHTML, bindStudy, sessionHTML, bindSession, importHTML, bindImport } from './forms.js';
+import { Investigator } from './investigation.js';
+let boot, currentRoute, investigator, routeToken = 0, refreshing = false;
+const terminal = s => ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(s);
+function navigate(path) { if (location.hash === `#${path}`) route(); else location.hash = path; }
+function parseRoute() { const [path, search = ''] = (location.hash.slice(1) || '/').split('?'); return { path, parts: path.split('/').filter(Boolean), params: new URLSearchParams(search) }; }
+function heading(eyebrow, title, copy, actions = '') { return `<div class="page-heading"><div><p class="eyebrow">${escape(eyebrow)}</p><h1>${escape(title)}</h1><p>${escape(copy)}</p></div><div class="heading-actions">${actions}</div></div>`; }
+function runCard(run) {
+  const m = run.summary?.metrics || {}; const state = typeof run.verification === 'object' ? run.verification.status : run.verification;
+  return `<article class="run-card"><a class="run-card-main" href="#/runs/${encodeURIComponent(run.id)}"><div class="card-topline"><span class="run-kind">${escape(human(run.kind || 'Recorded run'))}</span>${badge(run.status)}</div><h2>${escape(run.title || 'Untitled run')}</h2><p class="card-description">${run.failure ? `${escape(run.failure.check_id)} · ${escape(run.failure.detail || 'Captured failure')}` : run.kind === 'study' ? `${count(run.report?.completed_runs)} / ${count(run.report?.planned_runs)} paired arms complete` : m.demand != null ? `${count(m.committed)} / ${count(m.demand)} potential requests committed` : run.parent_id ? `Linked ${escape(human(run.relation || 'execution'))}` : 'Recorded evidence ready for inspection'}</p><div class="card-bottom"><span>${date(run.created_at)}</span>${state ? badge(state) : ''}</div></a><div class="card-actions"><a href="#/runs/${encodeURIComponent(run.id)}">Investigate <span aria-hidden="true">→</span></a><button type="button" class="subtle" data-archive="${escape(run.id)}" data-archived="${Boolean(run.archived)}" aria-label="${run.archived ? 'Restore' : 'Archive'} ${escape(run.title || 'run')}">${run.archived ? 'Restore' : 'Archive'}</button></div></article>`;
 }
-function svg(tag, attrs) {
-  const element = document.createElementNS(namespace, tag);
-  Object.entries(attrs).forEach(([key, value]) => element.setAttribute(key, value));
-  return element;
-}
-function details() {
-  $("details").replaceChildren();
-  const driver = state?.drivers.find(d => d.driver_id === selected);
-  if (!driver) return;
-  $("selection-title").textContent = driver.driver_id;
-  $("selection-copy").textContent = driver.assignment_id ? "Assignment retained until completion or cancellation."
-    : driver.hold_id ? "A live offer holds this driver." : "Eligible when online and location is fresh.";
-  const values = { Session: driver.session, "Location seq": driver.seq,
-    Connectivity: driver.online ? "online" : "offline", Latitude: driver.lat.toFixed(5),
-    Longitude: driver.lon.toFixed(5), Hold: driver.hold_id || "—", Assignment: driver.assignment_id || "—" };
-  const journey = state.journeys?.find(j => j.driver_id === selected);
-  if (journey) values["Trip phase"] = journey.phase;
-  for (const [key, value] of Object.entries(values)) {
-    const dt = document.createElement("dt"), dd = document.createElement("dd");
-    dt.textContent = key; dd.textContent = value; $("details").append(dt, dd);
+async function library(studies = false, initial = true) {
+  if (initial) {
+    $('main').innerHTML = heading(studies ? 'REPEATABLE EXPERIMENTS' : 'YOUR INVESTIGATION WORKSPACE', studies ? 'Make the tradeoff visible.' : 'Every run has a story.', studies ? 'Compare policies against the same potential demand. Keep the outcomes and the assumptions together.' : 'Create a scenario, follow a request, and keep the evidence that explains what happened.', studies ? '<a class="button primary" href="#/studies/new">New paired study <span aria-hidden="true">+</span></a>' : '<a class="button primary" href="#/new">New scenario <span aria-hidden="true">+</span></a><a class="button" href="#/import">Open evidence</a><a class="button subtle" href="#/sessions/new">Start live session</a>') + `<div id="active-jobs"></div><div class="library-tools"><div class="section-title"><h2>${studies ? 'Studies' : 'Run library'}</h2><span id="library-count" class="muted"></span></div><div class="row-actions"><label class="sr-only" for="library-search">Search ${studies ? 'studies' : 'runs'}</label><input id="library-search" type="search" placeholder="Search titles or IDs…"><label class="check compact"><input id="show-archived" type="checkbox"> Archived</label></div></div><div id="run-grid" class="run-grid">${loading('Loading your recorded work…')}</div>${studies ? '' : `<section class="getting-started"><div><p class="eyebrow">A SMALL FIRST INVESTIGATION</p><h2>Start healthy. Then break one rule.</h2><p>Run the baseline city, or open a planted failure with its healthy control. The timeline connects the input to the exact failed invariant.</p></div><div class="starter-links"><a href="#/new?preset=baseline">01 <span>Baseline city<small>Understand the offer → commitment path</small></span>→</a><a href="#/new?preset=expired_accept">02 <span>Expired offer acceptance<small>Inspect a commitment after expiry</small></span>→</a><a href="#/new?preset=stale_session">03 <span>Replaced driver session<small>Follow session fencing</small></span>→</a></div></section>`}`;
+    $('library-search').oninput = () => drawLibrary(studies); $('show-archived').onchange = () => drawLibrary(studies);
   }
+  const [runs, jobs] = await Promise.all([api('/runs?archived=true'), api('/jobs')]); if (currentRoute?.path !== (studies ? '/studies' : '/')) return;
+  boot.runs = runs.runs || []; boot.jobs = jobs.jobs || []; drawLibrary(studies);
 }
-function render(frame) {
-  state = frame;
-  const eligible = d => d.online && !d.hold_id && !d.assignment_id &&
-    (frame.observed_us ?? frame.time_us) - d.seen_us <= (frame.freshness_us ?? 5000000);
-  const byDriver = new Map(frame.drivers.map(d => [d.driver_id, d]));
-  const byRequest = new Map(frame.requests.map(r => [r.request_id, r]));
-  const active = frame.assignments.filter(a => a.status === "active");
-  $("fleet").textContent = frame.stats?.drivers ?? frame.drivers.length;
-  $("idle").textContent = frame.stats?.idle ?? frame.drivers.filter(eligible).length;
-  $("active").textContent = frame.stats?.active ?? active.length;
-  $("matched").textContent = frame.stats?.committed ?? frame.requests.filter(r => r.status === "committed").length;
-  $("price").textContent = `${(frame.multiplier ?? 1).toFixed(2)}×`;
-  $("cells").replaceChildren(...($("show-cells").checked ? (frame.cells ?? []) : []).map(cell => {
-    return svg("polygon", {points: cell.boundary.map(([lat,lon]) => point(lat,lon).join(",")).join(" "), class:"cell"});
-  }));
-  const seconds = Math.floor(frame.time_us / 1e6);
-  $("clock").textContent = `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,"0")}`;
-  $("drivers").replaceChildren(...frame.drivers.map(driver => {
-    const [cx, cy] = point(driver.lat, driver.lon);
-    const mode = driver.assignment_id ? "assigned" : driver.hold_id ? "held" : "available";
-    const circle = svg("circle", {cx, cy, r: selected === driver.driver_id ? 6 : 4,
-      class: `driver ${mode}${selected === driver.driver_id ? " selected" : ""}`,
-      opacity: driver.assignment_id || driver.hold_id || eligible(driver) ? 1 : .3,
-      tabindex: "0", role: "button",
-      "aria-label": `Inspect driver ${driver.driver_id}`});
-    const choose = () => { selected = driver.driver_id; render(state); };
-    circle.addEventListener("click", choose);
-    circle.addEventListener("keydown", e => { if(e.key === "Enter" || e.key === " ") choose(); });
-    return circle;
-  }));
-  $("requests").replaceChildren(...frame.requests.filter(r => !["cancelled","no_supply","deadline_exceeded"].includes(r.status)).slice(-150).map(r => {
-    const [cx, cy] = point(r.lat, r.lon);
-    return svg("circle", {cx, cy, r: 2, class:"rider", opacity: .6});
-  }));
-  const journeys = new Map((frame.journeys ?? []).map(j => [j.assignment_id,j]));
-  $("assignments").replaceChildren(...active.map(a => {
-    const driver = byDriver.get(a.driver_id), request = byRequest.get(a.request_id);
-    if (!driver || !request) return svg("g", {});
-    const journey = journeys.get(a.assignment_id);
-    if (journey) {
-      const group = svg("g", {});
-      const [x,y] = point(driver.lat,driver.lon);
-      const [px,py] = point(journey.pickup_lat,journey.pickup_lon);
-      const [dx,dy] = point(journey.dropoff_lat,journey.dropoff_lon);
-      if (journey.phase === "pickup") group.append(svg("path", {d:journey.pickup_geometry ? routeLine(journey.pickup_geometry) : `M${x},${y} L${px},${py}`,class:"route-pickup"}));
-      group.append(svg("path", {d:journey.occupied_geometry ? routeLine(journey.occupied_geometry) : journey.phase === "pickup" ? `M${px},${py} L${dx},${dy}` : `M${x},${y} L${dx},${dy}`,class:"route-occupied"}));
-      group.append(svg("circle", {cx:dx,cy:dy,r:3,class:"destination"}));
-      return group;
-    }
-    const [x1,y1] = point(driver.lat,driver.lon), [x2,y2] = point(request.lat,request.lon);
-    return svg("path", {d:`M${x1},${y1} Q${(x1+x2)/2-20},${(y1+y2)/2-20} ${x2},${y2}`,class:"arc"});
-  }));
-  $("decisions").replaceChildren(...frame.requests.slice(-10).reverse().map(r => {
-    const row = document.createElement("div"); row.className="decision";
-    const identity = document.createElement("span"), status = document.createElement("span");
-    identity.textContent = r.request_id; status.textContent = r.status.replaceAll("_"," ");
-    status.className = r.status; row.append(identity,status); return row;
-  }));
-  details();
+function drawLibrary(studies) {
+  if (!$('run-grid')) return;
+  const search = $('library-search').value.toLowerCase(); const archived = $('show-archived').checked;
+  const runs = (boot.runs || []).filter(r => (studies ? r.kind === 'study' : true) && Boolean(r.archived) === archived && `${r.title} ${r.id} ${r.kind}`.toLowerCase().includes(search));
+  $('library-count').textContent = count(runs.length);
+  patch($('run-grid'), runs.length ? runs.map(runCard).join('') : empty(search ? 'No matching runs' : archived ? 'No archived runs' : studies ? 'Your first study starts here' : 'Your workspace is ready', search ? 'Try a different title or clear your filters.' : studies ? 'Select matching policies and compare paired outcomes across seeds.' : 'Start with a small recorded city or a failure example. Every execution is preserved automatically.', `<a class="button primary" href="${studies ? '#/studies/new' : '#/new'}">${studies ? 'Create a study' : 'Choose a scenario'} →</a>`));
+  const jobs = (boot.jobs || []).filter(j => !terminal(j.status) || (j.status === 'failed' || j.status === 'interrupted')).slice(0, 5);
+  patch($('active-jobs'), jobs.length ? `<section class="panel work-panel"><div class="panel-head"><h2>Work in progress</h2><a href="#/jobs" class="text-link">All jobs →</a></div>${jobs.map(j => jobHTML(j, true)).join('')}</section>` : '');
 }
-function seek(index) {
-  if (!frames.length) return;
-  frameIndex = Math.min(frames.length-1, Math.max(0,index));
-  $("seek").value = frameIndex; $("frame-number").textContent = `${frameIndex+1} / ${frames.length}`;
-  render(frames[frameIndex]);
+async function sessionLibrary(initial = true) {
+  if (initial) $('main').innerHTML = heading('LIVE AUTHORITIES', 'Inspect the world as it runs.', 'One workspace for ephemeral serving, durable commitments, and shard recovery.', '<a class="button primary" href="#/sessions/new">Start live session +</a>') + `<div class="callout"><strong>Live does not mean replayable.</strong><p>Live sessions expose current requests, observed events, and recovery history. Exact portable replay is available for compatible recorded evidence.</p></div><div id="session-grid" class="run-grid">${loading('Checking managed authorities…')}</div>`;
+  const data = await api('/sessions'); if (currentRoute?.path !== '/sessions') return;
+  boot.sessions = data.sessions || [];
+  patch($('session-grid'), boot.sessions.length ? boot.sessions.map(s => `<article class="run-card"><a class="run-card-main" href="#/sessions/${encodeURIComponent(s.id || s.session_id)}"><div class="card-topline"><span class="run-kind">${escape(human(s.mode))}</span>${badge(s.status)}</div><h2>${escape(s.title || 'Live session')}</h2><p class="card-description">${count(s.stats?.drivers)} drivers · ${count(s.stats?.committed)} committed · ${s.mode === 'ephemeral' ? 'Ephemeral authority' : 'Local durable ledger'}</p><div class="card-bottom"><span>Updated ${date(s.updated_at)}</span>${badge(s.health?.status || s.health || 'unknown')}</div></a><div class="card-actions"><a href="#/sessions/${encodeURIComponent(s.id || s.session_id)}">Inspect session →</a></div></article>`).join('') : empty('No live sessions yet', 'Start a small two-shard session to inspect commitments and process recovery.', '<a class="button primary" href="#/sessions/new">Start a session →</a>'));
 }
-function fitExtent() {
-  let west=Infinity,east=-Infinity,south=Infinity,north=-Infinity;
-  for (const [,lat,lon] of roadGraph?.nodes ?? []) {
-    west=Math.min(west,lon);east=Math.max(east,lon);south=Math.min(south,lat);north=Math.max(north,lat);
-  }
-  for (const frame of frames) {
-    const points = [...frame.drivers,...frame.requests];
-    for (const j of frame.journeys ?? []) points.push({lat:j.dropoff_lat,lon:j.dropoff_lon});
-    for (const p of points) {
-      west=Math.min(west,p.lon);east=Math.max(east,p.lon);south=Math.min(south,p.lat);north=Math.max(north,p.lat);
-    }
-  }
-  if (!Number.isFinite(west)) return;
-  const dx=Math.max(.01,east-west)*.08,dy=Math.max(.01,north-south)*.08;
-  Object.assign(extent,{west:west-dx,east:east+dx,south:south-dy,north:north+dy});
+async function jobsPage(initial = true) {
+  if (initial) $('main').innerHTML = heading('SUPERVISED WORK', 'Nothing disappears in the background.', 'Execution, verification, reduction, and preparation jobs retain their outcome and attempts.') + `<section id="jobs-list" class="panel">${loading()}</section>`;
+  const data = await api('/jobs'); if (currentRoute?.path !== '/jobs') return;
+  patch($('jobs-list'), data.jobs?.length ? data.jobs.map(j => jobHTML(j)).join('') : empty('No work queued', 'Start a scenario or import evidence. Progress and recovery actions will appear here.', '<a class="button" href="#/new">New scenario</a>'));
 }
-let loading = 0;
-async function loadReplay(identity) {
-  const token = ++loading;
-  const response = await fetch(`/artifact.json${identity ? `?run=${encodeURIComponent(identity)}` : ""}`);
-  if (!response.ok) throw new Error("Run evidence could not be validated");
-  const artifact = await response.json();
-  if (token !== loading) return;
-  frames = artifact.frames;
-  roadGraph=artifact.routing?.graph ?? null;
-  if (!frames?.length) throw new Error("Run has no recorded viewer frames");
-  fitExtent();
-  const roadNodes=new Map((roadGraph?.nodes ?? []).map(([id,lat,lon]) => [id,[lat,lon]]));
-  const seen=new Set();
-  $("roads").replaceChildren(...(roadGraph?.edges ?? []).filter(([,a,b]) => {
-    const key=[Math.min(a,b),Math.max(a,b)].join(":"); if(seen.has(key))return false;seen.add(key);return true;
-  }).slice(0,5000).map(([,a,b]) => svg("path",{d:routeLine([roadNodes.get(a),roadNodes.get(b)]),class:"road"})));
-  $("travel-model").textContent=roadGraph ? "Directed road network · modeled travel times" : "Straight-line position proxy";
-  $("road-attribution").hidden=!roadGraph;
-  if(roadGraph) {
-    $("road-attribution").textContent=`${roadGraph.source.attribution} · ${roadGraph.source.license}`;
-    $("road-attribution").href=roadGraph.source.license==="ODbL-1.0" ? "https://www.openstreetmap.org/copyright" : "https://opensource.org/license/mit";
-  }
-  const historical = Boolean(artifact.dataset?.dataset_hash);
-  $("data-note").textContent="";
-  if (historical && !$("research").hidden) {
-    const counts=artifact.dataset.counts;
-    $("data-note").textContent=`Selected window: ${counts.retained} trips retained from ${counts.rows_scanned} rows; ${(counts.invalid_trip ?? 0)+(counts.invalid_timestamp ?? 0)} invalid. ` +
-      (artifact.dataset.source.download ? "Ordered API prefix; this is not a complete-window sample." : "Imported local CSV; see source receipt for selection details.");
-  }
-  if (roadGraph && !$("research").hidden) {
-    $("data-note").textContent += ` Road coverage: ${artifact.metrics.outcomes.route_unavailable ?? 0} / ${artifact.metrics.demand} potential occupied trips unavailable. No distance-proxy fallback.`;
-  }
-  $("connection").textContent = historical ? "HISTORICAL DEMAND · MODELED FLEET" : "SYNTHETIC REPLAY";
-  $("run").textContent = `Seed ${artifact.scenario.seed} · ${artifact.config.policy} · ${artifact.scenario.surge ? "surge sensitivity" : "fixed price"} · ${artifact.trace_hash.slice(0,16)}`;
-  $("map-title").textContent = historical ? "NYC · historical demand" : "NYC · synthetic demand";
-  $("model-note").textContent = roadGraph ? `Road paths · slowdown ${artifact.routing_model.profile.slowdown.toFixed(2)} · occupied ${artifact.scenario.occupied_time} time · view ≤32 vehicles · no live traffic` : "Straight-line movement · sampled frames · shows up to 500 drivers / recent requests";
-  $("transport").hidden=false; $("seek").max=frames.length-1;
-  seek(0);
+async function comparePage(params) {
+  const generation = routeToken;
+  const runs = (await api('/runs')).runs || []; if (generation !== routeToken) return; const candidates = runs.filter(r => r.kind !== 'study' && !r.archived);
+  const leftID = params.get('left') || candidates[0]?.id; const rightID = params.get('right') || candidates.find(r => r.id !== leftID)?.id;
+  const picker = (side, value) => `<label class="field"><span>${side === 'left' ? 'Baseline run' : 'Comparison run'}</span><select name="${side}"><option value="">Choose a run</option>${candidates.map(r => `<option value="${escape(r.id)}" ${r.id === value ? 'selected' : ''}>${escape(r.title || r.id)}</option>`).join('')}</select></label>`;
+  $('main').innerHTML = heading('COMPARE RECORDED OUTCOMES', 'See what changed.', 'A descriptive comparison keeps outcomes, denominators, and execution environments visible.') + `<form id="compare-picker" class="form-panel compare-picker">${picker('left', leftID)}<span aria-hidden="true">→</span>${picker('right', rightID)}<button class="primary" type="submit">Compare</button></form><div id="comparison-content">${leftID && rightID ? loading('Loading comparison evidence…') : empty('Choose two recorded runs', 'Run or import another scenario to compare its outcome with this baseline.')}</div>`;
+  $('compare-picker').onsubmit = e => { e.preventDefault(); const data = new FormData(e.target); navigate(`/compare${query({ left: data.get('left'), right: data.get('right') })}`); };
+  if (!leftID || !rightID) return;
+  const loaded = await Promise.all([api(`/runs/${encodeURIComponent(leftID)}`), api(`/runs/${encodeURIComponent(rightID)}`)]); if (currentRoute?.path !== '/compare' || generation !== routeToken) return;
+  const [left, right] = loaded.map(v => v.run || v); const lm = left.summary?.metrics || {}, rm = right.summary?.metrics || {};
+  const leftEnv = left.summary?.environment || left.environment || {}, rightEnv = right.summary?.environment || right.environment || {};
+  const crossVersion = leftEnv.execution_hash && rightEnv.execution_hash && leftEnv.execution_hash !== rightEnv.execution_hash;
+  const metrics = [['Potential demand', 'demand', count], ['Committed requests', 'committed', count], ['Completed assignments', 'completed', count], ['Commit fraction', 'commit_fraction', percent], ['Mean conditional wait', 'request_to_pickup_ms_conditional.mean', v => v == null ? '—' : `${number(v / 1000)}s`], ['95th percentile conditional wait', 'request_to_pickup_ms_conditional.p95', v => v == null ? '—' : `${number(v / 1000)}s`], ['Mean conditional pickup', 'pickup_ms_conditional.mean', v => v == null ? '—' : `${number(v / 1000)}s`], ['Busy fraction in arrival window', 'busy_fraction_in_arrival_window', percent]];
+  const get = (obj, path) => path.split('.').reduce((v, k) => v?.[k], obj);
+  const outcomes = [...new Set([...Object.keys(lm.outcomes || left.summary?.outcomes || {}), ...Object.keys(rm.outcomes || right.summary?.outcomes || {})])];
+  patch($('comparison-content'), `<div class="callout ${crossVersion ? 'warning' : ''}"><strong>${crossVersion ? 'Comparison across execution versions' : 'Descriptive side-by-side comparison'}</strong><p>This view does not establish a paired statistical effect. Use a paired study for controlled workload comparisons. Source changes create new evidence, not a successful replay of the original.</p></div><section class="panel"><div class="table-scroll"><table class="comparison-table"><thead><tr><th scope="col">Measure</th><th scope="col"><a href="#/runs/${encodeURIComponent(left.id)}">${escape(left.title)}</a></th><th scope="col"><a href="#/runs/${encodeURIComponent(right.id)}">${escape(right.title)}</a></th><th scope="col">Difference</th></tr></thead><tbody>${metrics.map(([label, key, format]) => { const a = get(lm, key), b = get(rm, key); return `<tr><th scope="row">${label}</th><td>${format(a)}</td><td>${format(b)}</td><td>${a == null || b == null ? '—' : key.includes('fraction') ? `${number((b - a) * 100)} pp` : key.includes('_ms') ? `${number((b - a) / 1000)}s` : number(b - a)}</td></tr>`; }).join('')}${outcomes.map(key => `<tr><th scope="row">${escape(human(key))}</th><td>${count((lm.outcomes || left.summary?.outcomes)?.[key] ?? 0)}</td><td>${count((rm.outcomes || right.summary?.outcomes)?.[key] ?? 0)}</td><td>—</td></tr>`).join('')}</tbody></table></div><p class="table-footnote">Conditional wait and pickup include committed requests only. Different runs may serve different cohorts. Demand includes price-balked and unmatched potential requests.</p></section><div class="comparison-evidence"><section class="panel"><div class="panel-head"><h2>Baseline evidence</h2></div>${dataDetails({ scenario: left.summary?.scenario, config: left.summary?.config, failure: left.failure, verification: left.verification })}</section><section class="panel"><div class="panel-head"><h2>Comparison evidence</h2></div>${dataDetails({ scenario: right.summary?.scenario, config: right.summary?.config, failure: right.failure, verification: right.verification })}</section></div>`);
 }
-function researchReport(report) {
-  $("research").hidden=false;
-  $("study-status").textContent = `${report.completed_runs} / ${report.planned_runs} arms complete · ${report.status}`;
-  $("arm-cards").replaceChildren(...report.arms.map(arm => {
-    const result=report.aggregates?.[arm] ?? {}, card=document.createElement("div"); card.className="arm-card";
-    const label=document.createElement("h2"), value=document.createElement("strong"), copy=document.createElement("p");
-    label.textContent=arm; value.textContent=result.pooled_commit_fraction == null ? "—" : `${(100*result.pooled_commit_fraction).toFixed(1)}%`;
-    copy.textContent=`${result.committed ?? 0} / ${result.potential_demand ?? 0} potential requests committed · ${result.replicates ?? 0} replicates`;
-    const track=document.createElement("div"), fill=document.createElement("div");track.className="commit-track";fill.className="commit-fill";
-    fill.style.width=`${100*(result.pooled_commit_fraction ?? 0)}%`;track.append(fill);
-    card.append(label,value,copy,track);return card;
-  }));
-  $("assumptions").replaceChildren(...report.assumptions.map(text => {const item=document.createElement("li");item.textContent=text;return item;}));
+async function preparePage() {
+  $('main').innerHTML = heading('EXPLICIT INPUT PREPARATION', 'Know what enters the model.', 'Import supported coordinate-era trips or a frozen road graph. Raw inputs and source receipts remain linked.') + `<div class="preparation-layout"><form id="prepare-form" class="form-panel"><div class="form-grid">${select('Preparation', 'kind', [['import-tlc', 'Normalize a local coordinate CSV'], ['import-roads', 'Import a frozen OSM road graph'], ['fetch-tlc', 'Download a bounded official 2015 TLC window'], ['fetch-roads', 'Download a small OSM extract'], ['calibrate-travel', 'Calibrate travel on prepared trips and roads']], 'import-tlc')}${field('Title', 'title', '', { type: 'text', required: false })}<label class="field" id="prepare-file-field"><span>Local input file</span><input name="file" type="file" accept=".csv,.osm,.xml"></label>${field('Arrival window start (NY local or ISO with offset)', 'start', '2015-01-23T18:00:00', { type: 'text' })}${field('Window length (seconds)', 'seconds', 600, { min: 1, max: 86400 })}${field('Retained trip limit', 'limit', 1000, { min: 1, max: 10000 })}${field('Bounds: west, south, east, north', 'bbox', '', { type: 'text', required: false, help: 'Required for road downloads; optional for TLC downloads.' })}${select('Prepared calibration trips', 'dataset_id', [['', 'Choose prepared coordinate trips']], '')}${select('Prepared calibration road graph', 'road_graph_id', [['', 'Choose a frozen road graph']], '')}</div><div class="callout">Downloads occur only after you submit this form. The first walkthrough and included examples require no network. Zone-only Parquet is not supported.</div><div class="form-error" data-form-error role="alert" tabindex="-1" hidden></div><div class="form-footer"><a href="#/new">Back to scenario</a><button type="submit" class="primary">Prepare input →</button></div></form><section class="panel"><div class="panel-head"><h2>Prepared inputs</h2><button type="button" id="refresh-assets" class="subtle">Refresh</button></div><div id="asset-list">${loading()}</div></section></div>`;
+  const loadAssets = async () => { try { const data = await api('/assets'); if (!$('asset-list')) return; for (const [name, kind] of [['dataset_id', 'dataset'], ['road_graph_id', 'roads']]) { const input = $('prepare-form')?.elements[name]; if (input) { const selected = input.value; input.innerHTML = `<option value="">Choose a prepared ${kind === 'dataset' ? 'trip dataset' : 'road graph'}</option>${(data.assets || []).filter(a => a.kind === kind && a.status === 'ready').map(a => `<option value="${escape(a.id)}">${escape(a.title || a.name || kind)}</option>`).join('')}`; input.value = selected; } } patch($('asset-list'), data.assets?.length ? data.assets.map(a => `<article class="asset-row"><strong>${escape(a.title || a.name || human(a.kind))}</strong>${badge(a.status || 'ready')}<p class="mono selectable">${escape(a.id)}</p><small>${escape(human(a.kind))}</small><details><summary>Quality & provenance</summary>${dataDetails(a.summary || a.provenance || a)}</details></article>`).join('') : empty('No prepared inputs', 'The baseline and planted failures work without data preparation.')); } catch (error) { if ($('asset-list')) patch($('asset-list'), `<p class="help">${escape(error.message)}</p>`); } };
+  $('refresh-assets').onclick = loadAssets; await loadAssets();
+  const form = $('prepare-form'); const { formError } = await import('./ui.js');
+  const update = () => { const value = form.elements.kind.value; form.querySelector('#prepare-file-field').hidden = !value.startsWith('import'); form.elements.file.required = value.startsWith('import'); const trips = value.endsWith('tlc'); for (const name of ['start', 'seconds', 'limit']) { const input = form.elements[name]; input.closest('label').hidden = !trips; input.disabled = !trips; } form.elements.bbox.closest('label').hidden = !value.startsWith('fetch'); form.elements.bbox.required = value === 'fetch-roads'; for (const name of ['dataset_id', 'road_graph_id']) { const input = form.elements[name]; input.closest('label').hidden = value !== 'calibrate-travel'; input.disabled = value !== 'calibrate-travel'; input.required = value === 'calibrate-travel'; } };
+  form.elements.kind.onchange = update; update();
+  form.onsubmit = async e => { e.preventDefault(); formError(form, ''); busy(e.submitter, true, 'Preparing input…'); try { const data = new FormData(form); const body = { kind: data.get('kind'), title: data.get('title') || undefined }; if (data.get('start')) body.start = data.get('start'); for (const key of ['dataset_id', 'road_graph_id']) if (data.get(key)) body[key] = data.get(key); for (const key of ['seconds', 'limit']) if (data.get(key)) body[key] = Number(data.get(key)); if (data.get('bbox')) { body.bbox = String(data.get('bbox')).split(/[,\s]+/).filter(Boolean).map(Number); if (body.bbox.length !== 4 || body.bbox.some(v => !Number.isFinite(v))) throw new Error('Enter four numeric bounds: west, south, east, north.'); } const file = form.elements.file.files[0]; if (file && !body.kind.startsWith('fetch')) { const bytes = new Uint8Array(await file.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768)); body.name = file.name; body.data_base64 = btoa(binary); } await post('/preparations', body); toast('Preparation queued. Follow its progress in Jobs.'); navigate('/jobs'); } catch (error) { formError(form, error.message); } finally { busy(e.submitter, false); } };
 }
+async function route() {
+  const next = parseRoute(); const previous = currentRoute; currentRoute = next; const token = ++routeToken; notice('');
+  document.querySelectorAll('[data-nav]').forEach(a => { const active = a.dataset.nav === (next.parts[0] === 'sessions' ? 'sessions' : next.parts[0] === 'studies' ? 'studies' : 'library'); if (active) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  const isResource = ['runs', 'sessions'].includes(next.parts[0]) && next.parts[1] && next.parts[1] !== 'new';
+  if (isResource && investigator && investigator.id === next.parts[1] && investigator.live === (next.parts[0] === 'sessions')) { await investigator.setParams(next.params); return; }
+  investigator?.destroy(); investigator = null; $('main').innerHTML = loading('Opening view…');
+  try {
+    if (!next.parts.length) await library();
+    else if (next.path === '/new') { let spec = { preset: next.params.get('preset') || 'baseline' }; const source = next.params.get('from'); if (source) { const data = await api(`/runs/${encodeURIComponent(source)}`); spec = { ...(data.run || data).spec, title: `${(data.run || data).title} · rerun` }; } if (token !== routeToken) return; $('main').innerHTML = scenarioHTML(spec); bindScenario(navigate, source ? { endpoint: `/runs/${encodeURIComponent(source)}/rerun` } : {}, spec); }
+    else if (next.path === '/studies') await library(true);
+    else if (next.path === '/studies/new') { $('main').innerHTML = studyHTML(); bindStudy(navigate); }
+    else if (next.path === '/sessions') await sessionLibrary();
+    else if (next.path === '/sessions/new') { $('main').innerHTML = sessionHTML(); bindSession(navigate); }
+    else if (next.path === '/import') { $('main').innerHTML = importHTML(); bindImport(navigate); }
+    else if (next.path === '/jobs') await jobsPage();
+    else if (next.path === '/prepare') await preparePage();
+    else if (next.path === '/compare') await comparePage(next.params);
+    else if (isResource) { investigator = new Investigator($('main'), next.parts[1], next.parts[0] === 'sessions', navigate, next.params); await investigator.init(); }
+    else $('main').innerHTML = empty('This view is not available', 'Return to the run library to open evidence or start a new investigation.', '<a href="#/" class="button primary">Open run library</a>');
+    if (token !== routeToken) return;
+    document.title = `${investigator?.resource?.title || ({ '/': 'Run library', '/new': 'New scenario', '/sessions': 'Live sessions', '/studies': 'Studies', '/compare': 'Compare runs', '/jobs': 'Jobs' })[next.path] || 'Workspace'} · Hexfare`;
+    if (previous?.path !== next.path) { window.scrollTo({ top: 0 }); $('main').focus({ preventScroll: true }); }
+  } catch (error) { if (token === routeToken) { investigator?.destroy(); investigator = null; $('main').innerHTML = errorHTML(error); } }
+}
+async function refresh() {
+  if (document.hidden || refreshing || !boot) return;
+  refreshing = true;
+  try { if (investigator) await investigator.refresh(); else if (currentRoute?.path === '/') await library(false, false); else if (currentRoute?.path === '/studies') await library(true, false); else if (currentRoute?.path === '/sessions') await sessionLibrary(false); else if (currentRoute?.path === '/jobs') await jobsPage(false); } catch (error) { notice(`Workspace refresh paused: ${error.message}. Your loaded evidence is unchanged.`); } finally { refreshing = false; }
+}
+document.addEventListener('click', async e => {
+  if (e.target.closest('.skip-link')) { e.preventDefault(); $('main').focus({ preventScroll: true }); $('main').scrollIntoView({ block: 'start', behavior: 'instant' }); return; }
+  const button = e.target.closest('button'); if (!button) return;
+  if (button.hasAttribute('data-close-dialog')) return investigator ? investigator.clearEntity() : $('entity-dialog').close();
+  if (button.hasAttribute('data-retry')) return !boot ? start() : investigator ? investigator.retry() : route();
+  if (button.dataset.jobAction) { busy(button, true); try { await post(`/jobs/${encodeURIComponent(button.dataset.job)}/${button.dataset.jobAction}`); toast(`${human(button.dataset.jobAction)} requested.`); await refresh(); } catch (error) { toast(error.message, true); } finally { busy(button, false); } }
+  if (button.dataset.archive) { busy(button, true); try { await post(`/runs/${encodeURIComponent(button.dataset.archive)}/archive`, { archived: button.dataset.archived !== 'true' }); await refresh(); } catch (error) { toast(error.message, true); } finally { busy(button, false); } }
+});
+$('entity-dialog').addEventListener('cancel', e => { if (investigator) { e.preventDefault(); investigator.clearEntity(); } });
+window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', () => { if (document.hidden) investigator?.map.pause(); else refresh(); });
 async function start() {
-  const config = await (await fetch("/config.json")).json();
-  if(config.replay) {
-    if (config.study) {
-      researchReport(await (await fetch("/report.json")).json());
-      $("run-picker").hidden=false;
-      for (const run of config.runs) {
-        const option=document.createElement("option");option.value=run.id;option.textContent=run.label;$("run-select").append(option);
-      }
-      $("run-select").onchange=async event => {try {await loadReplay(event.target.value);} catch(error) {$("connection").textContent=error.message;}};
-    }
-    await loadReplay(config.runs?.[0]?.id);
-    $("show-cells").onchange=() => render(state);
-    $("seek").oninput = e => seek(Number(e.target.value));
-    $("step").onclick = () => { playing=false; $("play").textContent="Play"; seek(frameIndex+1); };
-    $("play").onclick = () => { playing=!playing; $("play").textContent=playing?"Pause":"Play"; };
-    setInterval(() => { if(playing) seek((frameIndex+1)%frames.length); },500);
-    return;
-  }
-  const connect = () => {
-    const socket = new WebSocket(config.websocket);
-    socket.onmessage = e => {
-      const frame=JSON.parse(e.data);
-      if(frame.type === "Hello") {
-        $("connection").textContent="LIVE · LOCAL AUTHORITY";
-        $("run").textContent=`Run ${frame.run_id.slice(0,12)}`;
-        socket.send(JSON.stringify({type:"Subscribe",run_id:frame.run_id}));
-      } else if(frame.type === "Snapshot") render(frame.data);
-    };
-    socket.onclose = () => { $("connection").textContent="DISCONNECTED · reconnecting"; setTimeout(connect,2000); };
-    socket.onerror = () => socket.close();
-  };
-  connect();
+  try { boot = await api('/bootstrap'); setToken(boot.token); setFormDependencies(boot.dependencies); if (boot.initial_session_id && !location.hash) history.replaceState(null, '', `#/sessions/${encodeURIComponent(boot.initial_session_id)}`); else if (boot.initial_run_id && !location.hash) history.replaceState(null, '', `#/runs/${encodeURIComponent(boot.initial_run_id)}`); await route(); let ticks = 0; setInterval(() => { ticks++; if (investigator?.live || ticks % 2 === 0) refresh(); }, 500); }
+  catch (error) { $('main').innerHTML = errorHTML(error); }
 }
-start().catch(error => { $("connection").textContent=`Unable to load: ${error.message}`; });
+start();

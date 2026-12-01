@@ -1,142 +1,255 @@
-"""Loopback-only static viewer. Replay files are explicitly selected, not arbitrary paths."""
+"""Compatibility entry points for the shared local investigation workspace."""
 
-import json
+import asyncio
+import copy
+import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib.resources import files
+from datetime import UTC, datetime
 from pathlib import Path
-from socketserver import TCPServer
-from urllib.parse import parse_qs, urlsplit
+
+from hexfare.core.model import record
+from hexfare.storage import write_json
 
 
-def viewer_server(
-    port: int,
-    ws_port: int | None = None,
-    artifact: dict | None = None,
-    study: Path | None = None,
-    metrics_provider=None,
-):
-    assets = files("hexfare").joinpath("web")
-    report, runs = None, {}
+class AttachedAuthority:
+    """Read the CLI-owned authority only on its original asyncio loop.
+
+    This facade deliberately cannot stop or replace the process that owns it.
+    Managed recovery controls belong to sessions started from ``hexfare lab``.
+    """
+
+    def __init__(self, host, loop):
+        self.host = host
+        self.loop = loop
+        self.initial_id = host.run_id
+
+    def _call(self, operation):
+        return asyncio.run_coroutine_threadsafe(operation, self.loop).result(timeout=10)
+
+    def _check(self, identity):
+        if identity != self.initial_id:
+            raise KeyError(identity)
+
+    async def _descriptor(self):
+        host = self.host
+        durable = hasattr(host.actor, "epoch")
+        frame = host.projection()
+        return {
+            "id": host.run_id,
+            "session_id": host.run_id,
+            "run_id": host.run_id,
+            "title": "CLI dispatch authority",
+            "kind": "live",
+            "mode": "durable" if durable else "ephemeral",
+            "policy": host.actor.config.policy,
+            "status": "running",
+            "health": "running",
+            "sequence": host.event_count,
+            "updated_at": datetime.now(UTC).isoformat(),
+            "recording": "diagnostic",
+            "persistence": "local SQLite ledger" if durable else "ephemeral",
+            "stats": frame["stats"],
+            "shards": [],
+            "capabilities": {
+                "inspect": True,
+                "requests": True,
+                "events": True,
+                "frames": True,
+                "export": True,
+                "verify": False,
+                "exact_replay": False,
+                "stop": False,
+                "restart": False,
+                "handoff": False,
+                "reconnect": False,
+            },
+            "limitations": [
+                "CLI-owned authority: stop it with Ctrl-C in its terminal.",
+                "Start a managed session from the lab for browser recovery controls.",
+                "Live observations are diagnostics, not portable exact replay evidence.",
+            ],
+        }
+
+    async def _list(self):
+        return [await self._descriptor()]
+
+    def list(self):
+        return self._call(self._list())
+
+    def get(self, identity):
+        self._check(identity)
+        return self._call(self._descriptor())
+
+    def start(self, spec):
+        raise ValueError("This authority is CLI-owned; start hexfare lab for managed sessions")
+
+    def action(self, identity, action, payload=None):
+        self._check(identity)
+        raise ValueError("This authority is CLI-owned; use its terminal to stop it")
+
+    def _page(self, identity, items, offset, limit):
+        offset, limit = max(0, int(offset)), max(1, min(200, int(limit)))
+        return {
+            "session_id": identity,
+            "run_id": identity,
+            "items": items[offset : offset + limit],
+            "total": len(items),
+            "offset": offset,
+            "limit": limit,
+            "sequence": self.host.event_count,
+            "observed_us": self.host.now_us(),
+            "authority_epoch": getattr(self.host.actor, "epoch", None),
+        }
+
+    async def _requests(self, identity, search, status, offset, limit):
+        rows = [record(value) for value in self.host.actor.requests.values()]
+        rows = [
+            row
+            for row in rows
+            if (not search or search.lower() in row["request_id"].lower())
+            and (not status or row["status"] == status)
+        ]
+        rows.sort(key=lambda row: (row["created_us"], row["request_id"]), reverse=True)
+        return self._page(identity, rows, offset, limit)
+
+    def requests(self, identity, search="", status="", offset=0, limit=50, **_):
+        self._check(identity)
+        return self._call(self._requests(identity, search, status, offset, limit))
+
+    async def _events(self, identity, request_id, driver_id, offset, limit):
+        rows = copy.deepcopy(list(self.host.history))
+        holds, assignments = {}, {}
+        selected = []
+        for index, row in enumerate(rows):
+            request_ids, driver_ids = (
+                set(row.get("request_ids", [])),
+                set(row.get("driver_ids", [])),
+            )
+            data = row.get("event", {}).get("data", {})
+            if data.get("request_id"):
+                request_ids.add(data["request_id"])
+            if data.get("driver_id"):
+                driver_ids.add(data["driver_id"])
+            if data.get("hold_id") in holds:
+                request_ids.add(holds[data["hold_id"]])
+            if data.get("assignment_id") in assignments:
+                request_ids.add(assignments[data["assignment_id"]])
+            for effect in row.get("effects") or []:
+                outer = effect.get("data", {})
+                body = outer.get("data", outer)
+                if body.get("request_id"):
+                    rid = body["request_id"]
+                    request_ids.add(rid)
+                    if body.get("hold_id"):
+                        holds[body["hold_id"]] = rid
+                    if body.get("assignment_id"):
+                        assignments[body["assignment_id"]] = rid
+                if body.get("driver_id"):
+                    driver_ids.add(body["driver_id"])
+            row.update(
+                index=row.get("sequence", index),
+                request_ids=sorted(request_ids),
+                driver_ids=sorted(driver_ids),
+                ordering="authority sequence",
+            )
+            if (not request_id or request_id in request_ids) and (
+                not driver_id or driver_id in driver_ids
+            ):
+                selected.append(row)
+        return self._page(identity, selected, offset, limit)
+
+    def events(self, identity, request_id="", driver_id="", offset=0, limit=50, **_):
+        self._check(identity)
+        return self._call(self._events(identity, request_id, driver_id, offset, limit))
+
+    async def _frames(self, identity):
+        frame = self.host.projection()
+        return {
+            "run_id": identity,
+            "session_id": identity,
+            "frame": frame,
+            "frames": [frame],
+            "sequence": self.host.event_count,
+            "observed_us": frame["observed_us"],
+        }
+
+    def frames(self, identity, **_):
+        self._check(identity)
+        return self._call(self._frames(identity))
+
+    async def _diagnostics(self, identity):
+        return {
+            "schema_version": 1,
+            "kind": "live-session-diagnostics",
+            "exact_replay": False,
+            "session": await self._descriptor(),
+            "events": (await self._events(identity, "", "", 0, 200))["items"],
+            "frame": self.host.projection(),
+        }
+
+    def diagnostics(self, identity):
+        self._check(identity)
+        return self._call(self._diagnostics(identity))
+
+    async def _metrics(self):
+        return self.host.metrics()
+
+    def metrics(self):
+        return self._call(self._metrics())
+
+    def close(self):
+        """The CLI, rather than this facade, owns the authority lifecycle."""
+
+
+def viewer_server(port, ws_port=None, artifact=None, study=None, metrics_provider=None):
+    """Serve the same shell for legacy callers without a second inspector UI."""
+    from hexfare.lab.server import server
+
+    temporary = tempfile.TemporaryDirectory(prefix="hexfare-inspector-")
+    host = getattr(metrics_provider, "__self__", None)
+    attached = None
+    open_paths = []
+    if host is not None and hasattr(host, "projection"):
+        attached = AttachedAuthority(host, asyncio.get_running_loop())
+    if artifact is not None:
+        path = Path(temporary.name) / "selected.json"
+        write_json(path, artifact)
+        open_paths.append(path)
     if study is not None:
-        report_path = study / "report.json"
-        if report_path.stat().st_size > 16 * 1024 * 1024:
-            raise ValueError("study report too large")
-        report = json.loads(report_path.read_text())
-        if report.get("experiment") != "paired_research_lab":
-            raise ValueError("unsupported study report")
-        for run in report["runs"]:
-            if run["status"] == "complete":
-                path = (study / run["path"]).resolve()
-                if not path.is_relative_to(study.resolve()):
-                    raise ValueError("study run path escapes selected directory")
-                runs[run["id"]] = (path, run)
-        if not runs:
-            raise ValueError("study has no completed runs to inspect")
+        open_paths.append(study)
+    try:
+        http = server(
+            Path(temporary.name) / "workspace",
+            port,
+            open_paths,
+            sessions_provider=attached,
+            metrics_provider=attached.metrics if attached else metrics_provider,
+        )
+    except Exception:
+        temporary.cleanup()
+        raise
+    close = http.server_close
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            url = urlsplit(self.path)
-            path = url.path
-            if path == "/metrics" and metrics_provider is not None:
-                content = metrics_provider().encode()
-                mime = "text/plain; version=0.0.4"
-            elif path == "/config.json":
-                content = json.dumps(
-                    {
-                        "websocket": f"ws://127.0.0.1:{ws_port}" if ws_port else None,
-                        "replay": artifact is not None or report is not None,
-                        "study": report is not None,
-                        "runs": [
-                            {
-                                "id": identity,
-                                "label": (
-                                    f"{run['arm']} · seed {run['seed']} · window {run['window']}"
-                                ),
-                            }
-                            for identity, (_, run) in runs.items()
-                        ],
-                    }
-                ).encode()
-                mime = "application/json"
-            elif path == "/report.json" and report is not None:
-                content = json.dumps(report).encode()
-                mime = "application/json"
-            elif path == "/artifact.json" and (artifact is not None or report is not None):
-                selected = artifact
-                if report is not None:
-                    from hexfare.sim.runs import load_run
+    def server_close():
+        close()
+        temporary.cleanup()
 
-                    identity = parse_qs(url.query).get("run", [next(iter(runs))])[0]
-                    if identity not in runs:
-                        self.send_error(404)
-                        return
-                    try:
-                        _, selected = load_run(runs[identity][0], viewer=True)
-                    except (ValueError, OSError):
-                        self.send_error(422, "run evidence failed validation")
-                        return
-                # The viewer does not need the potentially large ingress tape.
-                content = json.dumps(
-                    {
-                        k: v
-                        for k, v in selected.items()
-                        if k not in {"tape", "demand", "final_state"}
-                    }
-                ).encode()
-                mime = "application/json"
-            elif path in {"/", "/index.html", "/app.js", "/style.css"}:
-                name = "index.html" if path == "/" else path[1:]
-                content = assets.joinpath(name).read_bytes()
-                mime = {"html": "text/html", "js": "text/javascript", "css": "text/css"}[
-                    name.rsplit(".", 1)[1]
-                ]
-            else:
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(content)
-
-        def log_message(self, *_):
-            pass
-
-    class LocalHTTPServer(ThreadingHTTPServer):
-        def server_bind(self):
-            # HTTPServer performs a reverse DNS lookup even for loopback. A local
-            # inspector must start without depending on the host's DNS resolver.
-            TCPServer.server_bind(self)
-            self.server_name = "127.0.0.1"
-            self.server_port = self.server_address[1]
-
-    server = LocalHTTPServer(("127.0.0.1", port), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server
+    http.server_close = server_close
+    return http
 
 
-def serve_replay(path: Path, port: int):
-    if path.is_dir() and (path / "report.json").exists():
-        server = viewer_server(port, study=path)
-    else:
-        if path.is_dir() or path.name == "manifest.json":
-            from hexfare.sim.runs import load_run
+def serve_replay(path: Path, port: int, workspace="artifacts/lab"):
+    """Open every supported artifact through the shared immutable import adapter."""
+    from hexfare.lab.server import server
 
-            _, artifact = load_run(path, viewer=True)
-        else:
-            artifact = json.loads(path.read_text())
-        if artifact.get("schema_version") != 1 or not artifact.get("frames"):
-            raise ValueError("not a supported replay with viewer frames")
-        server = viewer_server(port, artifact=artifact)
-    print(f"Replay inspector: http://127.0.0.1:{port} (Ctrl-C to stop)", flush=True)
+    http = server(workspace, port, (path,))
+    print(
+        f"Investigation workspace: http://127.0.0.1:{http.server_port} (Ctrl-C to stop)", flush=True
+    )
     try:
         threading.Event().wait()
     except KeyboardInterrupt:
         pass
     finally:
-        server.shutdown()
-        server.server_close()
+        http.shutdown()
+        http.server_close()

@@ -129,6 +129,13 @@ class Client:
     async def receive(self):
         async for raw in self.socket:
             frame = json.loads(raw)
+            # Gateway Hello describes the cluster, so individual authority
+            # identities arrive on effects rather than on the connection.
+            if self.authority_identity is None and self.authority_fence is not None:
+                if frame.get("authority_epoch") is not None and not self.authority_fence.observe(
+                    frame["shard_id"], frame["placement_version"], frame["authority_epoch"]
+                ):
+                    continue
             if self.authority_identity is not None:
                 if (
                     frame.get("run_id") != self.run_id

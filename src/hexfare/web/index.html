@@ -2,68 +2,24 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <title>Hexfare · City inspector</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#111715">
+  <title>Hexfare · Investigation workspace</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header><a href="/" class="brand">HEXFARE<span>dispatch laboratory</span></a>
-    <div id="connection" role="status">Connecting</div></header>
-  <main>
-    <section class="intro"><p class="eyebrow">ONE CITY. EVERY DECISION.</p>
-      <h1>A city you can replay.</h1>
-      <p>Inspect the fleet, follow an assignment, and see the state behind the movement.</p>
-    </section>
-    <section id="research" class="research" hidden aria-label="Experiment comparison">
-      <p class="eyebrow">PAIRED EXPERIMENT</p>
-      <h2 id="study-status">Model results</h2>
-      <p id="data-note" class="data-note"></p>
-      <div id="arm-cards" class="arm-cards"></div>
-      <details><summary>Assumptions and interpretation</summary><ul id="assumptions"></ul></details>
-    </section>
-    <div id="run-picker" class="run-picker" hidden>
-      <label for="run-select">Inspect a run</label><select id="run-select"></select>
-    </div>
-    <section class="metrics" aria-label="City statistics">
-      <div><span id="fleet">0</span><label>drivers</label></div>
-      <div><span id="idle">0</span><label>available</label></div>
-      <div><span id="active">0</span><label>active assignments</label></div>
-      <div><span id="matched">0</span><label>committed requests</label></div>
-      <div><span id="clock">0:00</span><label>actor time</label></div>
-      <div><span id="price">1.00×</span><label>modeled price</label></div>
-    </section>
-    <div class="workspace">
-      <section class="map-panel">
-        <div class="panel-heading"><h2 id="map-title">Manhattan · synthetic fleet</h2><span id="travel-model">Straight-line position proxy</span></div>
-        <svg id="city" viewBox="0 0 920 620" role="img" aria-label="Fleet positions and assignments">
-          <defs><pattern id="grid" width="46" height="31" patternUnits="userSpaceOnUse">
-            <path d="M 46 0 L 0 0 0 31" fill="none" stroke="currentColor" stroke-width="0.5"/>
-          </pattern></defs>
-          <rect width="920" height="620" fill="url(#grid)" class="grid"/>
-          <g id="roads"></g><g id="cells"></g><g id="assignments"></g><g id="requests"></g><g id="drivers"></g>
-        </svg>
-        <div class="legend"><span><i class="available"></i>Available</span>
-          <span><i class="held"></i>Held</span><span><i class="assigned"></i>Assigned</span>
-          <span><i class="rider"></i>Request</span></div>
-        <label class="layer-control"><input id="show-cells" type="checkbox" checked>H3 occupied cells</label>
-        <div class="transport" id="transport" hidden>
-          <button id="play">Pause</button><button id="step">Step</button>
-          <input id="seek" type="range" min="0" max="0" value="0" aria-label="Replay frame">
-          <span id="frame-number"></span>
-        </div>
-      </section>
-      <aside>
-        <section class="selection"><p class="eyebrow">SELECT A DRIVER</p><h2 id="selection-title">Follow an obligation</h2>
-          <p id="selection-copy">Click a driver on the map to inspect its session, location and assignment.</p>
-          <dl id="details"></dl></section>
-        <section><h2>Recent decisions</h2><div id="decisions" aria-live="off"></div></section>
-      </aside>
-    </div>
-    <footer><span id="model-note">Haversine pickup proxy · modeled movement · ephemeral authority</span>
-      <a id="road-attribution" hidden target="_blank" rel="noopener noreferrer"></a>
-      <span id="run">No run loaded</span></footer>
-  </main>
+  <a class="skip-link" href="#main">Skip to workspace</a>
+  <header class="app-header">
+    <a class="brand" href="#/" aria-label="Hexfare run library"><span class="brand-mark" aria-hidden="true">⬡</span><span>HEXFARE<small>dispatch investigation</small></span></a>
+    <nav aria-label="Workspace"><a href="#/" data-nav="library">Runs</a><a href="#/studies" data-nav="studies">Studies</a><a href="#/sessions" data-nav="sessions">Live sessions</a></nav>
+    <span class="local-badge"><i aria-hidden="true"></i>Local workspace</span>
+  </header>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <main id="main" tabindex="-1"><div class="loading-page" role="status"><span class="spinner" aria-hidden="true"></span>Opening your workspace…</div></main>
+  <footer class="app-footer"><span>One dispatch core. Evidence you can inspect. <a href="#/jobs">Job history →</a></span><span>Research alpha · Local execution · Modeled demand</span></footer>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="entity-dialog" aria-labelledby="entity-title"><div class="panel-head"><h2 id="entity-title">Entity details</h2><button type="button" data-close-dialog aria-label="Close entity details">×</button></div><div id="entity-content"></div></dialog>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

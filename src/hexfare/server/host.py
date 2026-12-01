@@ -5,13 +5,23 @@ import gc
 import json
 import time
 import uuid
+from collections import deque
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from hexfare.core.dispatch import Dispatcher
 from hexfare.core.effects import Schedule, Send, Solve
-from hexfare.core.events import BatchFailed, Cancel, Disconnect, Ping, Register, Ride, Timer
+from hexfare.core.events import (
+    BatchFailed,
+    Cancel,
+    Disconnect,
+    Ping,
+    Register,
+    Ride,
+    Timer,
+    encode_event,
+)
 from hexfare.provenance import provenance
 from hexfare.server.codec import decode_client
 from hexfare.server.viewer import viewer_server
@@ -42,6 +52,7 @@ class Host:
         self.started_ns = time.monotonic_ns()
         self.base_us = getattr(self.actor, "resume_us", 0)
         self.event_count = 0
+        self.history = deque(maxlen=2000)
         self.outbox_disconnects = 0
         self.handles: set = set()
         self.ingress_wait = Histogram()
@@ -142,6 +153,9 @@ class Host:
             started_ns = time.monotonic_ns()
             self.ingress_wait.observe((started_ns - enqueued_ns) / 1_000_000_000)
             try:
+                from hexfare.lab.links import event_links
+
+                before_links = event_links(encode_event(event), actor=self.actor)
                 effects = self.actor.step(event, self.now_us())
                 if (
                     isinstance(event, Ride)
@@ -161,6 +175,23 @@ class Host:
                     conn.role, conn.identity = "rider", event.rider_id
                     self.routes["rider", event.rider_id] = conn
                 self.event_count += 1
+                self.history.append(
+                    {
+                        "sequence": self.event_count,
+                        "at_us": self.actor.now_us,
+                        "event": encode_event(event),
+                        "effects": [{"type": type(e).__name__, "data": asdict(e)} for e in effects],
+                        "request_id": getattr(event, "request_id", None),
+                        **event_links(
+                            encode_event(event),
+                            [
+                                {"data": before_links},
+                                *[{"type": type(e).__name__, "data": asdict(e)} for e in effects],
+                            ],
+                            self.actor,
+                        ),
+                    }
+                )
                 for effect in effects:
                     if isinstance(effect, Send):
                         target = self.routes.get((effect.audience, effect.actor_id))
@@ -218,16 +249,52 @@ class Host:
         else:
             await self.submit(result)
 
+    def projection(self, limit=500):
+        """A bounded inspection view; canonical snapshots remain ID sorted."""
+        frame = self.actor.snapshot()
+        frame.pop("internal", None)
+        now = self.now_us()
+        frame["observed_us"] = now
+        frame["sequence"] = self.event_count
+        frame["stats"] = {
+            "drivers": len(self.actor.drivers),
+            "requests": len(self.actor.requests),
+            "committed": len(self.actor.assignments),
+            "active": sum(a.status == "active" for a in self.actor.assignments.values()),
+            "idle": sum(
+                d.online
+                and not d.hold_id
+                and not d.assignment_id
+                and now - d.seen_us <= self.actor.config.freshness_us
+                for d in self.actor.drivers.values()
+            ),
+        }
+        ordered = sorted(frame["requests"], key=lambda r: (r["created_us"], r["request_id"]))
+        frame["requests"] = ordered[-limit:]
+        assignments = sorted(
+            frame["assignments"],
+            key=lambda a: (a["status"] == "active", a["committed_us"], a["assignment_id"]),
+        )
+        frame["assignments"] = assignments[-limit:]
+        frame["drivers"] = frame["drivers"][:limit]
+        frame["visible_counts"] = {
+            key: len(frame[key]) for key in ("drivers", "requests", "assignments")
+        }
+        frame["sampled"] = any(
+            (
+                len(self.actor.drivers) > limit,
+                len(self.actor.requests) > limit,
+                len(self.actor.assignments) > limit,
+            )
+        )
+        frame["capabilities"] = {"cells": False, "exact_replay": False}
+        return frame
+
     async def feed(self):
         while True:
             await asyncio.sleep(0.5)
             if self.observers:
-                frame = self.actor.snapshot()
-                frame["observed_us"] = self.now_us()
-                frame.pop("internal", None)
-                # Limit feed payload independently of retained domain outcomes.
-                frame["requests"] = frame["requests"][-500:]
-                frame["assignments"] = frame["assignments"][-500:]
+                frame = self.projection()
                 payload = {
                     "type": "Snapshot",
                     "run_id": self.run_id,
@@ -325,6 +392,8 @@ async def run(
     shard_id=None,
     node_id=None,
 ):
+    if type(demo_drivers) is not int or not 0 <= demo_drivers <= 1000:
+        raise ValueError("demo fleet must be between 1 and 1000 (or zero for serving only)")
     try:
         from websockets.asyncio.server import serve
     except ImportError as exc:
@@ -372,7 +441,11 @@ async def run(
         elif generation in gc_started:
             host.gc_pause.observe((time.monotonic_ns() - gc_started.pop(generation)) / 1e9)
 
-    http = viewer_server(http_port, ws_port=port, metrics_provider=host.metrics)
+    http = (
+        viewer_server(http_port, ws_port=port, metrics_provider=host.metrics)
+        if http_port is not None
+        else None
+    )
     gc.callbacks.append(observe_gc)
     consumer = host.spawn(host.consume())
     host.spawn(host.feed())
@@ -387,23 +460,45 @@ async def run(
             max_size=16_384,
             max_queue=16,
             ping_interval=None if benchmark_mode else 20,
-            origins=[None, f"http://127.0.0.1:{http_port}", f"http://localhost:{http_port}"],
+            origins=[None]
+            if http is None
+            else [
+                None,
+                f"http://127.0.0.1:{http.server_port}",
+                f"http://localhost:{http.server_port}",
+            ],
         ):
+            persistence = (
+                "durable local ledger; assignments retained"
+                if ledger is not None
+                else "ephemeral; Ctrl-C ends the world"
+            )
             print(
                 f"WebSocket: ws://127.0.0.1:{port}\n"
-                f"Inspector: http://127.0.0.1:{http_port}\n"
-                f"Run: {host.run_id} (ephemeral; Ctrl-C ends the world)",
+                f"Inspector: {'disabled (headless)' if http is None else f'http://127.0.0.1:{http.server_port}'}\n"
+                f"Run: {host.run_id} ({persistence})",
                 flush=True,
             )
+            producer = None
             if demo_drivers:
                 from hexfare.load import demo
 
-                host.spawn(demo(f"ws://127.0.0.1:{port}", demo_drivers))
+                producer = host.spawn(demo(f"ws://127.0.0.1:{port}", demo_drivers))
+
             if benchmark_control:
                 host.spawn(freeze_at_barrier())
             # Unexpected actor failures terminate the host rather than leaving
             # connections waiting forever for a dead consumer.
-            await asyncio.shield(consumer)
+            if producer is not None:
+                done, _ = await asyncio.wait(
+                    {consumer, producer}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    await task
+                if producer in done:
+                    raise RuntimeError("Demo producer stopped before the authority")
+            else:
+                await asyncio.shield(consumer)
     finally:
         if frozen:
             gc.unfreeze()
@@ -411,5 +506,6 @@ async def run(
         await host.close()
         if ledger is not None:
             ledger.close()
-        http.shutdown()
-        http.server_close()
+        if http is not None:
+            http.shutdown()
+            http.server_close()
