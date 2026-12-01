@@ -5,6 +5,11 @@
 A local ride-dispatch lab for engineers. Run a city, follow a request, give it a bad day,
 and keep the evidence. One dispatch core powers recorded simulations and live local clusters.
 
+![Engine visualization: a seeded city in motion followed by a verified expired-offer failure replay](docs/assets/demo.gif)
+
+<sub>Recorded simulation data and verified replay output, condensed into an engine visualization.
+Use the quick start below to open the current browser workspace.</sub>
+
 Python 3.13+ · Research alpha · [MIT](LICENSE)
 
 [Quick start](#quick-start) · [Take it for a spin](#take-it-for-a-spin) · [Under the hood](#under-the-hood) · [Contribute](CONTRIBUTING.md)
@@ -21,7 +26,7 @@ uv run hexfare lab
 ```
 
 Open **[localhost:8788](http://127.0.0.1:8788/)**. Your run library is the starting line.
-The examples need no API keys, datasets, or network access after installation.
+The built-in presets need no API keys, datasets, or network access after installation.
 No Node or frontend build required.
 
 ## Take it for a spin
